@@ -1,0 +1,218 @@
+--- a/controller/clusterd.c
++++ b/controller/clusterd.c
+@@ -13,6 +13,8 @@
+ #include <sys/stat.h>
+ #include <sys/wait.h>
+ #include "aeabi_shim.h"
++#include "startup.h"
++#include "yandex_position.h"
+ #include "stream_state.h"
+ #include "waze_guidance.h"
+ 
+@@ -35,9 +37,13 @@
+     chmod("/tmp/vwcn_rebind", 0666);
+     return written;
+ }
+-static void send_cmd(const char *c) {
++static int send_cmd(const char *c) {
+     int fd = open("/tmp/cl_alt_cmd", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+-    if (fd >= 0) { write(fd, c, strlen(c)); close(fd); chmod("/tmp/cl_alt_cmd", 0666); }
++    if (fd < 0) return 0;
++    size_t len = strlen(c);
++    int ok = write(fd, c, len) == (ssize_t)len;
++    close(fd); chmod("/tmp/cl_alt_cmd", 0666);
++    return ok;
+ }
+ 
+ /* v15 auto view area: rules in cl.conf ("rule=<app name part or *>,<1 navigating|0 not|*>,<area index>",
+@@ -71,20 +77,21 @@
+ static int g_prev_nav;
+ static char g_last_road[96];
+ static int g_mode;               /* amap_turn from dash.conf, read by pick_va */
+-static int pick_va(char *app, int appcap, int *nav, int *waze_guidance) {
+-    char st[4096], cf[2048];
+-    int side = 0, lanes = 0, live_route = 0;
++static int pick_va(char *app, int appcap, int *nav, waze_guidance_state *waze_guidance,
++                   const char *st, const tp_map_state *map) {
++    char cf[2048];
++    int side = 0, lanes = 0, live_route = 0, connected = 0;
+     app[0] = 0; *nav = 0;
+-    if (read_file("/tmp/cluster_cp.state", st, sizeof st) > 0) {
+-        int sess = strstr(st, "session_active:b:true") != NULL, rs = -1, rg = -1;
++    if (st[0]) {
++        int rs = -1, rg = -1;
++        connected = strstr(st, "session_active:b:true") != NULL;
+         char *p = strstr(st, "\nroute_state:n:"); if (p) rs = atoi(p + 15);
+         p = strstr(st, "\nsource_supports_rg:n:"); if (p) rg = atoi(p + 22);
+-        live_route = sess && rs >= 1 && rs != 2;
++        live_route = connected && rs >= 1 && rs != 2;
+         *nav = live_route && rg != 0;
+         p = strstr(st, "\nslot_0_type:n:"); if (p) side = turn_side(atoi(p + 15));
+         lanes = strstr(st, "\nlane_active:b:true") || strstr(st, "\nlane_active:n:1");
+-        p = strstr(st, "\nsource_name:s:");
+-        if (p) { p += 15; int i = 0; while (p[i] && p[i] != '\n' && i < appcap - 1) { app[i] = p[i]; i++; } app[i] = 0; }
++        if (map->named) { strncpy(app, map->source, appcap - 1); app[appcap - 1] = 0; }
+         p = strstr(st, "\nslot_0_road:s:");
+         if (p && g_fresh == 0 && *nav) {
+             char r[96]; int i = 0; p += 15;
+@@ -98,14 +105,15 @@
+     }
+     /* Use the live name before this function fills it from the older app cache. */
+     time_t snapshot_time = 0;
+-    if (live_route && !*waze_guidance && waze_source_name(app)) {
++    if (connected && (waze_source_name(app) ||
++                      waze_guidance->source_seen || waze_guidance->active)) {
+         struct stat snapshot;
+         if (stat("/tmp/cluster_cp.state", &snapshot) == 0) snapshot_time = snapshot.st_mtime;
+     }
+     /* Some Waze versions opt out of semantic route guidance. The confirmed
+      * route status is sufficient for changing the crop of its video only. */
+-    *waze_guidance = waze_guidance_active(*waze_guidance, live_route, app,
+-                                        snapshot_time, g_sess_t);
++    waze_guidance_update(waze_guidance, connected, live_route, app, snapshot_time,
++                         g_sess_t, time(NULL));
+     if (!*nav) {
+         if (g_fresh != -1) logs("guidance ended");
+         g_fresh = -1; g_last_road[0] = 0;
+@@ -120,6 +128,12 @@
+      * reconnects and a guidance that was already running continues without a name, so the app rules (and the AMap
+      * turn compensation) did not apply until the guidance was restarted. Written only when the app changes. */
+     static char last_app[64];
++    /* A name received between two area checks precedes the persistent cache.
++     * Never feed the cached value into Waze's live-source check above. */
++    if (!app[0] && map->source[0]) {
++        strncpy(app, map->source, appcap - 1);
++        app[appcap - 1] = 0;
++    }
+     if (!last_app[0] && read_file("/tmp/cl_last_app", last_app, sizeof last_app) < 0)
+         read_file("/mnt/ota/modkit/cl_last_app", last_app, sizeof last_app);
+     if (app[0] && strcmp(app, last_app)) {
+@@ -278,9 +292,11 @@
+      * reconnect: list 1762.205 s, key frame 1762.257 s); every good case had the key frame ~0.5-1 s earlier.
+      * displaymanager resolves the ids when the list is set, and re-setting the same list does not pick up a
+      * window created later. So the list is now set only after the renderer reports its window
+-     * (/tmp/cl_render_ready = its pid); a renderer that never reports within 12 s is restarted. */
++     * (/tmp/cl_render_ready = its pid); a renderer that never reports within 8 s is restarted. */
+     int new_stream = 1, stage = 0, zoomed = 0;
+-    int waze_guidance = 0;
++    unsigned long long launched = 0;
++    waze_guidance_state waze_guidance = {0};
++    tp_map_state map = {0};
+     google_refresh google_video = {0};
+     google_restart google_recycle = {0};
+     time_t shown_t = 0;
+@@ -293,7 +309,10 @@
+         if (!s) {
+             int fd = shm_open("/cluster_h264_shm", O_RDONLY, 0);
+             if (fd >= 0) {
+-                void *p = mmap(NULL, sizeof(shm_head_t), PROT_READ, MAP_SHARED, fd, 0);
++                struct stat hdr;
++                void *p = MAP_FAILED;
++                if (fstat(fd, &hdr) == 0 && hdr.st_size >= (off_t)sizeof(shm_head_t))
++                    p = mmap(NULL, sizeof(shm_head_t), PROT_READ, MAP_SHARED, fd, 0);
+                 close(fd);
+                 if (p != MAP_FAILED) { s = (shm_head_t *)p; logm("shm attached", 0); }
+             }
+@@ -308,37 +327,53 @@
+         /* Renderer restarts and temporarily quiet video must not re-arm the
+          * preventive recycle. Keep the existing route metadata reset. */
+         char session_state[4096];
+-        if(read_file("/tmp/cluster_cp.state",session_state,sizeof session_state)>0 &&
++        int session_bytes = read_file("/tmp/cluster_cp.state", session_state, sizeof session_state);
++        if (session_bytes <= 0) session_state[0] = 0;
++        tp_map_observe(&map, probe_open, session_state, ac_now());
++        if(session_bytes>0 &&
+            strstr(session_state,"session_active:b:false")) {
+             memset(&google_recycle,0,sizeof google_recycle);
+-            waze_guidance = 0;
++            waze_guidance_reset(&waze_guidance);
+         }
+         if (child > 0 && waitpid(child, NULL, WNOHANG) == child) { logm("renderer exited", child); child = 0; }
+         if (activity == STREAM_VIDEO) {
+             if (child <= 0) {
+                 child = fork();
+                 if (child == 0) { execv(argv[1], argv + 1); _exit(127); }
+-                started = time(NULL); stage = 0;
+-                if (new_stream) { new_stream = 0; zoomed = 0; g_sess_t = started; g_fresh = -1; g_prev_nav = 0; g_last_road[0] = 0; waze_guidance = 0; }
++                if (child < 0) { logm("fork failed", child); usleep(500000); continue; }
++                launched = ac_now(); started = time(NULL); stage = 0;
++                if (new_stream) {
++                    new_stream = 0; zoomed = 0; g_sess_t = started;
++                    g_fresh = -1; g_prev_nav = 0; g_last_road[0] = 0;
++                    waze_guidance_reset(&waze_guidance);
++                }
+                 logm("renderer started", child);
+-            } else if (stage == 0 && time(NULL) - started >= 2) {
+-                send_cmd("idr");              /* get a fresh key frame: the renderer creates its window on it */
+-                stage = 1;
+-                logm("idr requested", 0);
+-            } else if (stage == 1) {
+-                char rb[32]; int ready = read_file("/tmp/cl_render_ready", rb, sizeof rb) > 0 && atoi(rb) == child;
+-                if (ready) {
++            } else if (stage < 2) {
++                char rb[32];
++                int ready = read_file("/tmp/cl_render_ready", rb, sizeof rb) > 0 && tp_ready(rb, child);
++                unsigned long long now = ac_now();
++                unsigned long long dt = now >= launched ? now - launched : 0;
++                enum startup_action action = tp_startup(ready, stage, dt);
++                if (action == TP_SHOW) {
+                     int custom_map = strcmp(did, "33") != 0;
+                     if (!custom_map || rebind(show_seq)) {
+                         display_held = custom_map;
+                         stage = 2; shown_t = time(NULL);
++                        logm("TP1 rebind elapsed_ms", (int)dt);
+                         logm("renderer window ready, cluster list set (s after start)", (int)(shown_t - started));
+                     }
+-                } else if (time(NULL) - started >= 6) {
+-                    /* v19.4: 6 s (was 12). A cold boot needed 3 renderer starts (window never created although key
+-                     * frames arrived); the cause is being traced in /tmp/cl_render_dbg, meanwhile retry sooner. */
++                } else if (action == TP_IDR) {
++                    /* The renderer already requests its own IDR. Do not replace
++                     * an outstanding command from recovery or a view change. */
++                    struct stat cmd;
++                    if (stat("/tmp/cl_alt_cmd", &cmd) != 0 || cmd.st_size == 0) {
++                        send_cmd("idr");
++                        stage = 1;
++                        logm("idr requested", 0);
++                    }
++                } else if (action == TP_RESTART) {
+                     kill(child, SIGTERM); usleep(500000); kill(child, SIGKILL);
+-                    waitpid(child, NULL, 0); logm("renderer window not ready after 6 s, restarting", child); child = 0;
++                    waitpid(child, NULL, 0); logm("renderer window not ready after 8 s, restarting", child); child = 0;
+                 }
+             } else if (stage == 2 && time(NULL) - shown_t >= 2) {
+                 /* the phone keeps its zoom for the whole connection: zoom in once per connection, not per renderer */
+@@ -349,9 +384,8 @@
+                 zoomed = 1; stage = 3;
+                 auto_va = -1; last_auto = time(NULL);
+             } else if (stage == 3 && time(NULL) - last_auto >= 1) {
+-                int nav, v = pick_va(app, sizeof app, &nav, &waze_guidance);
+-                char restart_state[4096];
+-                int live_google=read_file("/tmp/cluster_cp.state",restart_state,sizeof restart_state)>0 ? google_live_metadata(restart_state) : 0;
++                int nav, v = pick_va(app, sizeof app, &nav, &waze_guidance, session_state, &map);
++                int live_google = google_live_metadata(session_state);
+                 if(google_restart_step(&google_recycle,live_google,child,ac_now())) {
+                     logs("R50 Apple/Google: one-shot cluster decoder recycle; route/phone unchanged");
+                     /* Only our forked renderer is stopped. Existing startup stages
+@@ -366,13 +400,16 @@
+                     child=0;stage=0;
+                     continue;
+                 }
+-                v = auto_vision_va(app, nav, v, auto_va, child, waze_guidance);
++                v = auto_vision_va(app, nav, v, auto_va, child, waze_guidance.active);
++                v = tp_yandex_area(&map, app, v);
+                 last_auto = time(NULL);
+                 if (v >= 0 && v != auto_va) {
+-                    char b[32]; snprintf(b, sizeof b, "va %d", v); send_cmd(b);
+-                    FILE *f = fopen("/tmp/clusterd.log", "a");
+-                    if (f) { fprintf(f, "[%ld] auto va %d (app=%s nav=%d)\n", (long)time(NULL), v, app, nav); fclose(f); }
+-                    auto_va = v;
++                    char b[32]; snprintf(b, sizeof b, "va %d", v);
++                    if (send_cmd(b)) {
++                        FILE *f = fopen("/tmp/clusterd.log", "a");
++                        if (f) { fprintf(f, "[%ld] auto va %d (app=%s nav=%d)\n", (long)time(NULL), v, app, tp_yandex_name(app) ? map.guiding : nav); fclose(f); }
++                        auto_va = v;
++                    } else logm("view area write failed, retrying", v);
+                 }
+                 if(google_refresh_step(&google_video,ac_app(app)==2,child,auto_va,ac_now())) {
+                     send_cmd("idr");

@@ -1,0 +1,82 @@
+--- a/cl_probe.c
++++ b/cl_probe.c
+@@ -316,12 +316,4 @@
+ }
+-/* v15: one-line status for quick checks: cat /tmp/cl_status */
+-static volatile int st_info, st_ctl, st_s111, st_rx, st_ui; static volatile unsigned long st_frames, st_idr;
+-static void write_status(const char *ev) {
+-    char b[256]; struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+-    int n = snprintf(b, sizeof b, "t=%ld ev=%s info=%d ctl=%d s111=%d rx=%d frames=%lu idr=%lu ui=%d h=%d va=%d url=%d\n",
+-                     (long)ts.tv_sec, ev, st_info, st_ctl, st_s111, st_rx, st_frames, st_idr, st_ui, g_cl_h, g_cfg_va,
+-                     g_ui >= 0 ? g_ui : g_cfg_ui);
+-    int fd = open("/tmp/cl_status", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+-    if (fd >= 0) { write(fd, b, n); close(fd); }
+-}
++/* Session state only. The receiver writes no diagnostic files. */
++static volatile int st_ui;
+ 
+@@ -413,5 +405,5 @@
+     }
+-    if (fd < 0) { plog("rx: no connection"); st_rx = -1; write_status("rx_timeout"); goto out; }
++    if (fd < 0) { plog("rx: no connection"); goto out; }
+     plog("rx: phone connected fd=%d chacha=%d", fd, g_have_ckey);
+-    st_rx = 1; st_frames = 0; st_idr = 0; st_ui = 0; write_status("rx_connected");
++    st_ui = 0;
+     shm_init();
+@@ -424,3 +416,3 @@
+     struct timespec t0, t; clock_gettime(CLOCK_MONOTONIC, &t0); time_t lastrep = t0.tv_sec;
+-    int kf1 = 0, kf2 = 0, ui_sent = 0, cmd_seen = 0, kf_retry = 0; time_t last_cmd_mtime = 0, last_status = 0;
++    int kf1 = 0, kf2 = 0, ui_sent = 0, cmd_seen = 0, kf_retry = 0; time_t last_cmd_mtime = 0;
+     long long last_cmd_poll_ms = 0; char last_cb[64] = "";
+@@ -461,3 +453,3 @@
+                 if (isidr) {
+-                    idr++; st_idr = idr;
++                    idr++;
+                     plog("rx: IDR #%lu at frame %lu", idr, frames);
+@@ -474,3 +466,2 @@
+         long el = t.tv_sec - t0.tv_sec;
+-        st_frames = frames;
+         if (!ui_sent && idr > 0) {
+@@ -479,3 +470,3 @@
+             send_cmd_ex("updateViewArea", NULL, "viewAreaIndex", g_cfg_va, "animationDurationMillis", 0, 1);
+-            ui_sent = 1; st_ui = 1; write_status("ui_sent");
++            ui_sent = 1; st_ui = 1;
+         }
+@@ -487,3 +478,2 @@
+         }
+-        if (t.tv_sec - last_status >= 2) { last_status = t.tv_sec; write_status("rx"); }
+         (void)kf1; (void)kf2;
+@@ -510,3 +500,3 @@
+                     else if (!strcmp(w, "va")) {      /* "va N": switch safe-area preset live */
+-                        if (fields == 2 && n >= 0 && n < VA_N) { g_cfg_va = n; send_cmd_ex("updateViewArea", NULL, "viewAreaIndex", n, "animationDurationMillis", 0, 1); write_status("va"); }
++                        if (fields == 2 && n >= 0 && n < VA_N) { g_cfg_va = n; send_cmd_ex("updateViewArea", NULL, "viewAreaIndex", n, "animationDurationMillis", 0, 1); }
+                     } else if (!strcmp(w, "ui")) {    /* "ui N": switch cluster scene URL live (-1 = suggested/default) */
+@@ -514,3 +504,3 @@
+                         g_ui = (v >= 0 && v < UI_N) ? v : -1;
+-                        show_cluster_ui(); write_status("ui");
++                        show_cluster_ui();
+                     }
+@@ -533,3 +523,2 @@
+     tp_end_rx();
+-    st_rx = 0; write_status("rx_ended");
+     if (g_shm) g_shm->flags &= ~1u;
+@@ -677,3 +666,2 @@
+         read_conf();
+-        st_info++;
+         int night = (int)get_i64(info, "nightMode");
+@@ -738,6 +726,4 @@
+             clear_rg_state("new session");
+-            st_ctl++; st_s111 = 0; st_rx = 0; write_status("control_setup");
+         } else if (want111) {
+             g_session = session;
+-            st_s111++; write_status("setup111");
+             derive_keys(session, connID);
+--- a/controller/autocenter.h
++++ b/controller/autocenter.h
+@@ -71,6 +71,2 @@
+         ac_step(&state,now,stamp,seq,x,y,score,crop,area_centre(cur),target,centers);
+-    /* A bounded status snapshot records each check, including rejected detections. */
+-    char status[240];int sn=snprintf(status,sizeof status,"app=%d nav=%d pid=%d x=%d target=%d score=%d area=%d pending=%d frozen=%d age_ms=%llu\n",kind,nav,renderer_pid,x,target,score,v,state.pending,state.frozen,stamp<=now?now-stamp:0);
+-    int sf=open("/tmp/cl_center_status",O_WRONLY|O_CREAT|O_TRUNC,0666);
+-    if(sf>=0){write(sf,status,sn);close(sf);}
+     if(v!=old||state.frozen!=was_frozen){char m[160];snprintf(m,sizeof m,"autocenter: x=%d score=%d area=%d -> %d frozen=%d",x,score,old,v,state.frozen);logs(m);}

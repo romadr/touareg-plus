@@ -1,0 +1,124 @@
+--- a/cl_probe.c
++++ b/cl_probe.c
+@@ -171,7 +171,7 @@
+     }
+     p_asprintf = (asprintf_t)dlsym(RTLD_DEFAULT, "ASPrintF");
+     if (g_alt) shm_init_early = 1;
+-    plog("cl_alt TP1.1.5 loaded pid=%d uid=%d log=%d alt=%d", getpid(), getuid(), g_log, g_alt);
++    plog("cl_alt TP1.1.6 loaded pid=%d uid=%d log=%d alt=%d", getpid(), getuid(), g_log, g_alt);
+ }
+ static pthread_once_t g_once = PTHREAD_ONCE_INIT;
+ #define INIT() pthread_once(&g_once, init_once)
+@@ -333,7 +333,6 @@
+ typedef int (*fn_ctr_init_t)(void *, const uint8_t *, const uint8_t *);
+ typedef int (*fn_ctr_upd_t)(void *, const uint8_t *, uint32_t, uint8_t *);
+ static uint8_t g_key[16], g_iv[16]; static int g_have_key;
+-static void hex16(char *o, const uint8_t *b) { for (int i = 0; i < 16; i++) sprintf(o + 2 * i, "%02x", b[i]); }
+ /* HomeKit pairing session at session+0x3E4 (AirPlayReceiverSessionSetHomeKitSecurityContext) */
+ #define SESSION_PAIRING_OFF 0x3E4
+ typedef int (*fn_pderive_t)(void *, const void *, size_t, const void *, size_t, size_t, uint8_t *);
+@@ -347,8 +346,7 @@
+         char salt[64]; int sl = snprintf(salt, sizeof salt, "DataStream-Salt%llu", (unsigned long long)connID);
+         static const char info[] = "DataStream-Output-Encryption-Key";
+         int r = pd(pairing, salt, sl, info, sizeof info - 1, 32, g_ckey);
+-        char a[33], b[33]; hex16(a, g_ckey); hex16(b, g_ckey + 16);
+-        plog("crypto: chacha key r=%d key=%s%s", r, a, b);
++        plog("crypto: receiver setup rc=%d", r);
+         if (r == 0) g_have_ckey = 1;
+     }
+     return g_have_ckey ? 0 : -1;
+@@ -370,6 +368,7 @@
+     close(fd);
+     if (p == MAP_FAILED) { plog("shm: mmap errno=%d", errno); return; }
+     g_shm = (h264_shm_t *)p;
++    g_shm->flags = 0;
+     g_shm->magic = SHM_MAGIC;
+     plog("shm: ready %s (wp=%u total=%u)", SHM_NAME, g_shm->write_pos, g_shm->total_bytes);
+ }
+@@ -393,10 +392,12 @@
+ static volatile long long g_last_rx_ms;   /* CLOCK_MONOTONIC ms of the last packet on stream 111 (keep-alive hold) */
+ static long long mono_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000; }
+ static pthread_mutex_t g_rx_lk = PTHREAD_MUTEX_INITIALIZER;
++#include "map_receiver.h"
+ static int read_exact(int fd, uint8_t *p, size_t n) {
+     while (n) {
+         struct pollfd pf = { fd, POLLIN, 0 };
+-        int r = poll(&pf, 1, 500);
++        tp_tick_rx();
++        int r = poll(&pf, 1, 250);
+         if (g_rx_stop) return -1;
+         if (r <= 0) { if (r < 0 && errno != EINTR) return -1; continue; }
+         ssize_t k = read(fd, p, n);
+@@ -416,6 +417,7 @@
+     plog("rx: phone connected fd=%d chacha=%d", fd, g_have_ckey);
+     st_rx = 1; st_frames = 0; st_idr = 0; st_ui = 0; write_status("rx_connected");
+     shm_init();
++    tp_init_rx();
+     if (g_shm) g_shm->flags = 1u; /* Classic C8/C11 active flag */
+     uint8_t hdr[128]; uint8_t *body = NULL, *ab = NULL; size_t cap = 0, abcap = 0;
+     uint8_t ps[512]; size_t psn = 0; int lensz = 4;
+@@ -435,6 +437,7 @@
+             body = next; cap = bs;
+         }
+         if (bs && read_exact(fd, body, bs)) break;
++        if(op==0 && bs<=16)rxp.tiny++;
+         bytes += bs; opc[op & 255]++;
+         if ((op != 0 && op != 5 && opc[op] <= 5) || (op == 0 && bs <= 16 && ++small0 <= 5))
+             plog("rx: op=%u body=%u hdr=%02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x", op, bs, hdr[4],hdr[5],hdr[6],hdr[7],hdr[8],hdr[9],hdr[10],hdr[11],hdr[12],hdr[13],hdr[14],hdr[15]);
+@@ -446,20 +449,27 @@
+             if (cfg <= 3) plog("rx: avcC lensz=%d ps=%u bytes", lensz, (unsigned)psn);
+         } else if (op == 0 && bs > 16 && g_have_ckey) {
+             uint32_t n = bs - 16;
++
++            frames++;
++            tp_rx_frame(n);
++            if(rxp.power.mode==MAP_PAUSED){
++                /* Keep the protocol counter aligned without decrypting unused pictures. */
++                ++nonce; ++rxp.skipped;
++            }else{
+             cc_aead_decrypt(g_ckey, nonce++, body, n);
+-            frames++;
+             const uint8_t *picture;
+             size_t size;
+             int isidr;
+             if (tp_pack_au(body, n, lensz, ps, psn, &ab, &abcap, &picture, &size, &isidr)) {
+                 if (isidr) {
+-                    idr++; st_idr = idr;
++                    rxp.idrs++; idr++; st_idr = idr;
+                     plog("rx: IDR #%lu at frame %lu", idr, frames);
+                 }
+-                shm_write(picture, (uint32_t)size);
++                if(tp_publish(isidr,picture,(unsigned)size))shm_write(picture, (uint32_t)size);
+             } else {
+-                ++badnal;
++                ++rxp.bad; ++badnal;
+                 if (badnal <= 3) plog("rx: invalid or oversized picture %lu", frames);
++            }
+             }
+         }
+         clock_gettime(CLOCK_MONOTONIC, &t);
+@@ -484,7 +494,7 @@
+          * v19.2: polled every 100 ms and acted on when its content or mtime changes (writers add "#<seq>" so repeated
+          * commands differ); before, once a second on mtime only (1 s resolution), which made steering-wheel zoom laggy */
+         long long now_ms = (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+-        if (now_ms - last_cmd_poll_ms >= 100) {
++        if (rxp.power.mode==MAP_LIVE && now_ms - last_cmd_poll_ms >= 100) {
+             struct stat st; last_cmd_poll_ms = now_ms;
+             char cb[64] = "";
+             if (stat("/tmp/cl_alt_cmd", &st) == 0) {
+@@ -523,6 +533,7 @@
+         }
+     }
+     plog("rx: ended frames=%lu idr=%lu badnal=%lu", frames, idr, badnal);
++    tp_end_rx();
+     st_rx = 0; write_status("rx_ended");
+     if (g_shm) g_shm->flags &= ~1u;
+     free(body); free(ab);
+@@ -645,6 +656,7 @@
+             if (!held) plog("keepalive: no beacon from the phone, cluster stream alive -> idle timeout held");
+             held = 1; left = total;
+         }
++        if (tp_silent && left<=10000 && left>0)tp_wake=1;
+         if (left <= 0) {
+             plog("keepalive: no beacon and no cluster packets for %lld ms -> timeout (session ends)", total);
+             return 0;

@@ -1,0 +1,7 @@
+Touareg+ HUD maneuver and lane drawing, adapted from NavBox.
+Original work by fifthBro (mh2p-cluster) and a78c7.
+https://github.com/a78c7/touareg-cn-carplay-mods/blob/v25.2/src/cl_render/navbox.c
+SHA-256 561ea22ca9a336a52938981ee5778804e81de8b8d8e8f4ccc9abb18be3cd9f14
+Adaptations include HUD scaling, exit geometry, missing-angle handling, numerals,
+lane layout and linked maneuver composition. Distributed under CC BY-NC-SA 4.0.
+https://creativecommons.org/licenses/by-nc-sa/4.0/

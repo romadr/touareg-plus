@@ -1,0 +1,21 @@
+--- a/cl_probe.c
++++ b/cl_probe.c
+@@ -437,3 +437,2 @@
+         if (bs && read_exact(fd, body, bs)) break;
+-        if(op==0 && bs<=16)rxp.tiny++;
+         bytes += bs; opc[op & 255]++;
+@@ -454,3 +453,3 @@
+                 /* Keep the protocol counter aligned without decrypting unused pictures. */
+-                ++nonce; ++rxp.skipped;
++                ++nonce;
+             }else{
+@@ -462,3 +461,3 @@
+                 if (isidr) {
+-                    rxp.idrs++; idr++; st_idr = idr;
++                    idr++; st_idr = idr;
+                     plog("rx: IDR #%lu at frame %lu", idr, frames);
+@@ -467,3 +466,3 @@
+             } else {
+-                ++rxp.bad; ++badnal;
++                ++badnal;
+                 if (badnal <= 3) plog("rx: invalid or oversized picture %lu", frames);

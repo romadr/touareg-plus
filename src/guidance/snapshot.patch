@@ -1,0 +1,396 @@
+--- a/donor/src/dio_manager_preload.c
++++ b/donor/src/dio_manager_preload.c
+@@ -290,5 +290,5 @@
+  * evicts upcoming turns before ML advances to them, stranding the cluster
+  * on the last known maneuver. 16 gives headroom for a typical route. */
+-#define MAN_SLOT_COUNT 16
++#define MAN_SLOT_COUNT 32
+ /* BAP spec renders at most 6 upcoming maneuvers; cap PPS emission regardless
+  * of cache size so Java's MAX_SLOTS=6 array stays in sync. */
+@@ -369,4 +369,5 @@
+ /* Find the slot that currently holds iap_idx, or -1 if none. */
+ static int slot_find(uint16_t iap_idx) {
++    if (iap_idx == 0xFFFF) return -1;
+     int i;
+     for (i = 0; i < MAN_SLOT_COUNT; i++)
+@@ -427,9 +428,31 @@
+ }
+ 
++/* Serialize the cache mutation and the corresponding publication together. */
++static unsigned int tp_epoch = 1, tp_seq, tp_updates, tp_descriptions, tp_errors, tp_rejected;
++static int tp_distance_known;
++static unsigned tp_repeated, tp_batches, tp_deferred;
++static int tp_last_index = -1;
++static unsigned tp_requests;
++static int tp_start_result = -1;
+ static void pps_publish_state(void) {
+     if (!g_pps) return;
+-    pthread_mutex_lock(&g_pps_mtx);
+     pps_begin(g_pps);
+     pps_write_header(g_pps);
++    if (++tp_seq > 1000000000) tp_seq = 1;
++    pps_write_uint(g_pps, "snapshot_seq", tp_seq);
++    pps_write_uint(g_pps, "route_epoch", tp_epoch);
++    pps_write_uint(g_pps, "start_requests", tp_requests);
++    pps_write_int(g_pps, "start_result", tp_start_result);
++    pps_write_uint(g_pps, "update_count", tp_updates);
++    pps_write_uint(g_pps, "description_count", tp_descriptions);
++    pps_write_int(g_pps, "last_description", tp_last_index);
++    pps_write_uint(g_pps, "extra_frames", tp_batches);
++    pps_write_uint(g_pps, "deferred_distances", tp_deferred);
++    pps_write_int(g_pps, "distance_pending", tp_repeated != 0);
++    pps_write_uint(g_pps, "publish_errors", tp_errors);
++    pps_write_uint(g_pps, "rejected_frames", tp_rejected);
++    pps_write_int(g_pps, "head_index", g_rg_state.maneuver_list_count ?
++        (int)g_rg_state.maneuver_list[0] : -1);
++    pps_write_int(g_pps, "distance_known", tp_distance_known);
+     pps_write_bool(g_pps, "session_active", g_rg_state.have_update);
+     if (g_rg_state.have_update) {
+@@ -460,5 +483,7 @@
+         for (i = 0; i < g_rg_state.maneuver_list_count && emitted < MAN_SLOT_PPS_MAX; i++) {
+             int si = slot_find(g_rg_state.maneuver_list[i]);
+-            if (si < 0) continue;     /* list ref before 0x5202 arrived */
++            /* Never pair the head distance with a later description.
++             * Missing middle slots also break a spoken turn pair. */
++            if (si < 0 || !g_slots[si].type) break;
+             man_slot_t *s = &g_slots[si];
+ 
+@@ -533,6 +558,6 @@
+         }
+     }
+-    pps_end(g_pps);
+-    pthread_mutex_unlock(&g_pps_mtx);
++    pps_write_uint(g_pps, "snapshot_end", tp_seq);
++    if (pps_end(g_pps) != HOOK_OK) ++tp_errors;
+ }
+ 
+@@ -552,5 +577,36 @@
+ }
+ 
+-static void rg_on_update(const uint8_t *msg_payload, size_t msg_len) {
++static void tp_clear_slots(void) {
++    int i;
++    rg_reset_lane_state();
++    ++tp_epoch;
++    tp_repeated = 0;
++    tp_last_index = -1;
++    tp_distance_known = 0;
++    g_rg_state.have_maneuver_list = g_rg_state.maneuver_list_count = 0;
++    g_rg_state.dist_to_maneuver = 0;
++    g_rg_state.dist_to_maneuver_units = 255;
++    memset(g_slots, 0, sizeof(g_slots));
++    for (i=0; i<MAN_SLOT_COUNT; ++i) g_slots[i].iap_index = 0xFFFF;
++}
++
++static void tp_new_session(void) {
++    pthread_mutex_lock(&g_pps_mtx);
++    memset(&g_rg_state, 0, sizeof(g_rg_state));
++    tp_clear_slots();
++    pps_publish_state();
++    pthread_mutex_unlock(&g_pps_mtx);
++}
++
++/* Record the existing subscription attempt without refreshing live turns. */
++static void tp_start_result_seen(int result) {
++    pthread_mutex_lock(&g_pps_mtx);
++    ++tp_requests;
++    tp_start_result = result;
++    if (!g_rg_state.have_update) pps_publish_state();
++    pthread_mutex_unlock(&g_pps_mtx);
++}
++
++static void rg_on_update_inner(const uint8_t *msg_payload, size_t msg_len) {
+     if (msg_len < 8) return;
+     rgd_update_t u;
+@@ -558,9 +614,35 @@
+     rgd_parse_update(msg_payload, msg_len, &u);
+ 
+-    /* Do not carry a previous route/provider's visibility or lane array forward. */
++    ++tp_updates;
++    /* Advance the generation only at a real route/session boundary. */
+     if (((u.present & RGD_UPD_ROUTE_STATE) && (u.route_state == 0 || u.route_state == 2)) ||
+         ((u.present & RGD_UPD_SOURCE_NAME) && g_rg_state.source_name[0] &&
+-         strcmp(g_rg_state.source_name, u.source_name) != 0)) rg_reset_lane_state();
++         strcmp(g_rg_state.source_name, u.source_name) != 0)) tp_clear_slots();
++    if ((u.present & RGD_UPD_MANEUVER_LIST) &&
++        (!u.maneuver_list_count || !g_rg_state.maneuver_list_count ||
++         u.maneuver_list[0] != g_rg_state.maneuver_list[0])) {
++        /* A new head can briefly echo the old remaining distance. Only
++         * defer a suspicious match when the new leg is known to be longer.
++         * 5202's initial distance is never used as a live measurement. */
++        int si = u.maneuver_list_count ? slot_find(u.maneuver_list[0]) : -1;
++        tp_repeated = (tp_distance_known && g_rg_state.maneuver_list_count && si >= 0 &&
++            g_rg_state.dist_to_maneuver <= 100 &&
++            g_slots[si].distance_between > g_rg_state.dist_to_maneuver + 50) ? 4 : 0;
++        tp_distance_known = 0;
++        g_rg_state.dist_to_maneuver_units = 255;
++    }
++    if (u.present & RGD_UPD_DIST_TO_MANEUVER) {
++        if (u.dist_to_maneuver != g_rg_state.dist_to_maneuver) tp_repeated = 0;
++        else if (tp_repeated) --tp_repeated;
++        tp_distance_known = !tp_repeated;
++        if (tp_repeated) ++tp_deferred;
++    }
+     g_rg_state.have_update = 1;
++    if ((u.present & RGD_UPD_ROUTE_STATE) && (u.route_state == 0 || u.route_state == 2)) {
++        tp_distance_known = 0;
++        g_rg_state.route_state = u.route_state;
++        pps_publish_state();
++        return;
++    }
+     if (u.present & RGD_UPD_ROUTE_STATE)        g_rg_state.route_state        = u.route_state;
+     if (u.present & RGD_UPD_DISTANCE_REMAINING) g_rg_state.distance_remaining = u.distance_remaining;
+@@ -607,5 +689,5 @@
+  * then publishes all populated slots + which slot is the current turn based
+  * on the 0x5201 maneuver_list. */
+-static void rg_on_maneuver(const uint8_t *msg_payload, size_t msg_len) {
++static void rg_on_maneuver_inner(const uint8_t *msg_payload, size_t msg_len) {
+     if (msg_len < 8) return;
+     slots_init_once();
+@@ -613,6 +695,8 @@
+     memset(&m, 0, sizeof(m));
+     rgd_parse_maneuver(msg_payload, msg_len, &m);
+-    if (!(m.present & RGD_MAN_INDEX)) return;
+-
++    if (!(m.present & RGD_MAN_INDEX) || m.index == 0xFFFF) return;
++
++    ++tp_descriptions;
++    tp_last_index = m.index;
+     int si = slot_allocate(m.index);
+     if (si < 0) return;
+@@ -656,5 +740,5 @@
+  * the last-received one. pps_publish_state now looks up the *current*
+  * maneuver's iap_idx in g_lane_sets[]. */
+-static void rg_on_lane_guidance(const uint8_t *msg_payload, size_t msg_len) {
++static void rg_on_lane_guidance_inner(const uint8_t *msg_payload, size_t msg_len) {
+     if (msg_len < 8) return;
+     slots_init_once();
+@@ -686,4 +770,57 @@
+ }
+ 
++/* A partial last TLV must not commit the preceding fields alone. */
++static int tp_complete(const uint8_t *p, size_t len) {
++    size_t off = 6;
++    if (!p || len < 10 || read_be16(p) != 0x4040 || read_be16(p+2) != len) return 0;
++    while (off < len) {
++        if (len-off < 4) return 0;
++        size_t n = read_be16(p+off);
++        if (n < 4 || n > len-off) return 0;
++        off += n;
++    }
++    return 1;
++}
++
++#define TP_LOCKED_HANDLER(name) \
++    static void name(const uint8_t *p, size_t len) { \
++        pthread_mutex_lock(&g_pps_mtx); \
++        slots_init_once(); \
++        if (tp_complete(p, len)) name##_inner(p, len); else ++tp_rejected; \
++        pthread_mutex_unlock(&g_pps_mtx); \
++    }
++TP_LOCKED_HANDLER(rg_on_update)
++TP_LOCKED_HANDLER(rg_on_maneuver)
++TP_LOCKED_HANDLER(rg_on_lane_guidance)
++
++/* Walk declared control boundaries only. The link length excludes neither
++ * its nine-byte header nor its final checksum. Ignore a split tail here:
++ * Cinemo may subsequently deliver that complete message via Decode. */
++static void tp_link_messages(const uint8_t *p, size_t size) {
++    size_t off = 0;
++    pthread_mutex_lock(&g_pps_mtx);
++    while (size - off >= 6 && read_be16(p + off) == 0x4040) {
++        const uint8_t *frame = p + off;
++        size_t len = read_be16(frame + 2);
++        uint16_t id = read_be16(frame + 4);
++        int route = id == 0x5201 || id == 0x5202 || id == 0x5204;
++        if (len < 6 || len > size - off) {
++            if (route) ++tp_rejected;
++            break;
++        }
++        if (route) {
++            if (len > 2048 || !tp_complete(frame, len)) ++tp_rejected;
++            else {
++                if (off) ++tp_batches;
++                if (id == 0x5201) rg_on_update_inner(frame, len);
++                else if (id == 0x5202) rg_on_maneuver_inner(frame, len);
++                else rg_on_lane_guidance_inner(frame, len);
++            }
++        }
++        off += len;
++    }
++    pthread_mutex_unlock(&g_pps_mtx);
++}
++
+ static void rg_pps_init(void) {
+     pps_config_t cfg = PPS_CONFIG_DEFAULT;
+@@ -696,4 +833,5 @@
+     g_pps = pps_open(&cfg);
+     if (g_pps) {
++        tp_new_session();
+         log_msg("PPS: opened %s", PPS_RG_PATH);
+     } else {
+@@ -985,4 +1123,5 @@
+ 
+     /* MessageView has a trivial destructor (no heap), stack cleanup is fine. */
++    tp_start_result_seen(ret);
+     g_rg_requested = 1;
+ }
+@@ -1185,5 +1324,5 @@
+         const uint8_t *data = (const uint8_t *)pv[1];
+         uint32_t n = ++sts_count;
+-        if (data) {
++        if (data && data[0] == 0xff && data[1] == 0x5a && read_be16(data+2) >= 16) {
+             uint8_t sid = data[7];
+             /* Payload starts at data[9]. Check for 40 40 marker then msgid at +4. */
+@@ -1215,13 +1354,9 @@
+                         || in_msgid == 0x5702
+                         || in_msgid == 0xFFFA;
++            size_t available = read_be16(data+2)-10;
++            if (in_msgid) tp_link_messages(payload, available);
+             if (is_rg) {
+-                if (plen >= 6 && plen <= 2048) {
++                if (plen >= 6 && plen <= 2048 && plen <= available)
+                     log_hex("  in_payload (RG)", payload, plen);
+-                    /* Parse + publish to PPS. 0x5201/0x5202 (Stage 1/2),
+-                     * 0x5204 (Stage 3 — lane guidance). */
+-                    if (in_msgid == 0x5201)      rg_on_update(payload, plen);
+-                    else if (in_msgid == 0x5202) rg_on_maneuver(payload, plen);
+-                    else if (in_msgid == 0x5204) rg_on_lane_guidance(payload, plen);
+-                }
+             } else if (is_setup) {
+                 static uint8_t seen_bitmap[8192];
+@@ -1230,5 +1365,5 @@
+                 if (!(seen_bitmap[idx >> 3] & mask)) {
+                     seen_bitmap[idx >> 3] |= mask;
+-                    if (plen >= 6 && plen <= 2048) {
++                    if (plen >= 6 && plen <= 2048 && plen <= available) {
+                         log_hex("  in_payload (first-seen)", payload, plen);
+                     }
+--- a/cinemo_p2869.inc
++++ b/cinemo_p2869.inc
+@@ -58,5 +58,5 @@
+     pthread_mutex_unlock(&cn_mutex);
+     if (old) cn_release(old);
+-    rg_reset_lane_state(); pps_publish_state();
++    tp_new_session();
+     log_msg("CINEMO: original SDK factory captured, rc=%d",rc);
+     return rc;
+@@ -98,5 +98,5 @@
+     a->length=(int)len;
+     free(tmp);
+-    rg_reset_lane_state();
++    tp_new_session();
+     cn_identified=(cn_sdk!=NULL);
+     cn_accepted=cn_requested=0;
+@@ -161,4 +161,5 @@
+     if (current) rc=cn_send(job.sdk,job.sid,cn_start_frame,sizeof(cn_start_frame));
+     log_msg("CINEMO: StartRouteGuidance SDK rc=%d current=%d sid=%u",rc,current,job.sid);
++    if (current) tp_start_result_seen(rc);
+     cn_finish_job(job,0);
+     return NULL;
+--- a/donor/src/mib2q-carplay-rgi/c_hook/framework/pps_writer.c
++++ b/donor/src/mib2q-carplay-rgi/c_hook/framework/pps_writer.c
+@@ -9,5 +9,5 @@
+ 
+ #define MAX_PPS_LINE 1024
+-#define MAX_PPS_BUFFER 8192
++#define MAX_PPS_BUFFER 16384
+ #define MAX_PPS_SNAPSHOT_TEXT 1024
+ #define MAX_PPS_SNAPSHOT_HEX 32
+@@ -35,4 +35,6 @@
+     char buffer[MAX_PPS_BUFFER];
+     size_t buf_len;
++    int replace_errno;
++    bool overflow;
+     bool in_batch;
+     bool chunked; /* true if a mid-batch chunk flush has occurred */
+@@ -142,4 +144,8 @@
+     }
+ 
++    if (h->config.truncate_on_write && h->in_batch) {
++        h->overflow = true;
++        return false;
++    }
+     if (h->in_batch) {
+         /* Buffer full - flush current chunk and retry */
+@@ -263,9 +269,6 @@
+     }
+ 
+-    /* Truncate and reset */
+-    if (h->config.truncate_on_write) {
+-        (void)ftruncate(h->fd, 0);
+-        (void)lseek(h->fd, 0, SEEK_SET);
+-    }
++    /* Readers keep the last complete generation while the next is built. */
++    h->overflow = false;
+ 
+     h->buf_len = 0;
+@@ -286,4 +289,6 @@
+     pps_append_locked(h, line, (size_t)n);
+     pthread_mutex_unlock(&h->lock);
++    if (h->config.truncate_on_write)
++        pps_write_int(h, "replace_errno", h->replace_errno);
+     return HOOK_OK;
+ }
+@@ -383,4 +388,49 @@
+ }
+ 
++/* Persist prepares a writable file before the CarPlay service starts.
++ * Permission to write that file need not include replacing its directory
++ * entry. Only fall back on permission/operation errors, never on a short
++ * write or overflow. Keep the existing fd and commit one complete batch. */
++static bool tp_in_place(pps_handle_t *h, int why) {
++    if (why != EPERM && why != EACCES && why != ENOTSUP && why != ENOSYS)
++        return false;
++    h->replace_errno = why;
++    if (lseek(h->fd, 0, SEEK_SET) < 0 || ftruncate(h->fd, 0)) return false;
++    ssize_t done;
++    do {
++        done = do_write(h->fd, h->buffer, h->buf_len);
++    } while (done < 0 && errno == EINTR);
++    if (done == (ssize_t)h->buf_len) return true;
++    /* A reader also rejects a missing or mismatched snapshot_end. */
++    (void)ftruncate(h->fd, 0);
++    return false;
++}
++
++static bool tp_publish(pps_handle_t *h) {
++    if (h->overflow) return false;
++    if (h->replace_errno) return tp_in_place(h, h->replace_errno);
++    char tmp[256];
++    int n = snprintf(tmp, sizeof(tmp), "%s.XXXXXX", h->config.path);
++    if (n < 0 || (size_t)n >= sizeof(tmp)) return false;
++    int fd = mkstemp(tmp);
++    if (fd < 0) return tp_in_place(h, errno);
++    size_t off = 0;
++    while (off < h->buf_len) {
++        ssize_t done = do_write(fd, h->buffer + off, h->buf_len - off);
++        if (done < 0 && errno == EINTR) continue;
++        if (done <= 0) break;
++        off += (size_t)done;
++    }
++    if (off != h->buf_len || fchmod(fd, 0644) || rename(tmp, h->config.path)) {
++        int why = errno;
++        close(fd);
++        unlink(tmp);
++        return off == h->buf_len && tp_in_place(h, why);
++    }
++    close(h->fd);
++    h->fd = fd;
++    return true;
++}
++
+ hook_result_t pps_end(pps_handle_t* h) {
+     if (!h) return HOOK_ERR_PARAM;
+@@ -388,4 +438,11 @@
+     pthread_mutex_lock(&h->lock);
+ 
++    if (h->config.truncate_on_write) {
++        bool ok = h->fd >= 0 && h->buf_len && tp_publish(h);
++        h->buf_len = 0;
++        h->in_batch = false;
++        pthread_mutex_unlock(&h->lock);
++        return ok ? HOOK_OK : HOOK_ERR_IO;
++    }
+     if (h->fd >= 0 && h->buf_len > 0) {
+         log_pps_text_snapshot(h, h->buffer, h->buf_len);

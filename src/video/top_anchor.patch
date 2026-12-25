@@ -1,0 +1,30 @@
+--- a/classic/cluster.c
++++ b/classic/cluster.c
+@@ -1346,12 +1346,14 @@
+ static int g_crop_base = 0, g_crop_target = 0, g_acc_up = 80, g_car_up = 0, g_acc_on = 0;
+ static uint64_t g_acc_poll_ms = 0;
+ static void read_crop_conf(void) {
++    int top_anchor = 0;
+     static const char *paths[] = { "/tmp/cl.conf", "/mnt/app/eso/bin/apps/cluster/cl.conf" };
+     for (unsigned i = 0; i < 2; i++) {
+         FILE *f = fopen(paths[i], "r"); if (!f) continue;
+         char l[128]; int v;
+         while (fgets(l, sizeof l, f)) {
+             if (sscanf(l, " croptop = %d", &v) == 1) g_crop_top = v;
++            else if (sscanf(l, " top_anchor = %d", &v) == 1) top_anchor = v;
+             else if (sscanf(l, " acc_up = %d", &v) == 1) g_acc_up = v < 0 ? 0 : v;
+         }
+         fclose(f);
+@@ -1366,6 +1368,12 @@
+             else if (sscanf(l, " acc_up = %d", &v) == 1) g_acc_up = v < 0 ? 0 : v;
+         }
+         fclose(f);
++    }
++    /* TP1.2: VA centres already include the stock 35-row correction.
++     * Never rewrite the user's dash.conf. Keep the previous ACC travel. */
++    if (top_anchor == 1) {
++        g_crop_top = g_car_up = 0;
++        if (g_acc_up > 56) g_acc_up = 56;
+     }
+ }
+ /* acc=1 in a dash.state that is still being written: the Java side rewrites it at least once a second with an

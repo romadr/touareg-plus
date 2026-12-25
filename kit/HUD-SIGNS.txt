@@ -1,0 +1,62 @@
+Russian road signs for Touareg+ HUD
+Artwork from Wikimedia Commons, retrieved via @road-signs/ru 0.1.2 by Karl Norling.
+https://github.com/karlnorling/road-signs/tree/main/packages/@road-signs/ru
+Each sign is rasterized, sampled on a 12x12 subpixel grid at up to 156x78, then color quantized and RLE packed.
+Outer keylines on red- and blue-edged signs are removed for HUD contrast.
+Each adapted image retains the individual license listed below.
+https://creativecommons.org/licenses/by-sa/3.0/
+https://creativecommons.org/licenses/by-sa/4.0/
+https://creativecommons.org/licenses/by/3.0/
+
+0 | Miha Ulanov | CC BY-SA 4.0 | https://commons.wikimedia.org/wiki/File:6.22_Russian_road_sign.svg
+5 | Michaelversatile | CC BY 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_3.24-5.svg
+10 | Nikolaev_ec06ffa5 | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_3.24-10.svg
+20 | Nikolaev_ec06ffa5 | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_3.24-20.svg
+30 | Nikolaev_ec06ffa5 | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_3.24-30.svg
+40 | Nikolaev_ec06ffa5 | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_3.24-40.svg
+50 | User:Flrn | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_3.24-50.svg
+60 | Nikolaev_ec06ffa5 | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_3.24-60.svg
+70 | Nikolaev_ec06ffa5 | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_3.24-70.svg
+80 | Nikolaev_ec06ffa5 | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_3.24-80.svg
+90 | Nikolaev_ec06ffa5 | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_3.24-90.svg
+100 | Nikolaev_ec06ffa5 | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_3.24-100.svg
+110 | Nikolaev_ec06ffa5 | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_3.24-110.svg
+120 | Nikolaev_ec06ffa5 | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_3.24-120.svg
+130 | Nikolaev_ec06ffa5 | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_3.24-130.svg
+140 | Nikolaev_ec06ffa5 | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_3.24-140.svg
+150 | Nikolaev_ec06ffa5 | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_3.24-150.svg
+160 | Nikolaev_ec06ffa5 | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_3.24-160.svg
+201 | Юкатан | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_1.8.svg
+202 | Nikolaev_ec06ffa5 | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_5.14.1.svg
+203 | Nikolaev_ec06ffa5, font by Alexander Sapozhnikov | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_2.5.svg
+204 | Nikolaev ec06ffa5 | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_8.23.svg
+205 | Nikolaev ec06ffa5 | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_5.19.1.svg
+206 | 3.20.png: User:Юкатан derivative work: Rudloff (talk) | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_3.20.svg
+207 | Юкатан | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_1.33.svg
+208 | Юкатан | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_1.17.svg
+209 | Юкатан | Public domain | https://commons.wikimedia.org/wiki/File:RU_road_sign_1.1.svg
+210 | Юкатан | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_1.23.svg
+211 | Юкатан | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_2.4.svg
+212 | User:Flrn | Public domain | https://commons.wikimedia.org/wiki/File:RU_road_sign_3.1.svg
+213 | Юкатан | Public domain | https://commons.wikimedia.org/wiki/File:RU_road_sign_1.6.svg
+214 | Юкатан | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_7.12.svg
+215 | Nikolaev_ec06ffa5, font by Alexander Sapozhnikov | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_7.14.2.svg
+216 | 3.27.png: User:Юкатан derivative work: Beao | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_3.27.svg
+217 | Nikolaev ec06ffa5 | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_1.25.svg
+218 | Юкатан | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_1.7.svg
+219 | Nikolaev_ec06ffa5 | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_8.8.svg
+220 | Юкатан | Public domain | https://commons.wikimedia.org/wiki/File:RU_road_sign_1.2.svg
+221 | Юкатан | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_1.16.svg
+222 | Юкатан | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_1.20.1.svg
+223 | Юкатан | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_1.20.3.svg
+224 | Юкатан | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_1.20.2.svg
+225 | Юкатан | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_1.21.svg
+226 | Юкатан | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_1.31.svg
+227 | Юкатан | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_1.27.svg
+228 | Nikolaev_ec06ffa5 | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_1.5.svg
+229 | Nikolaev_ec06ffa5 | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_5.23.2.svg
+230 | Nikolaev_ec06ffa5 | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_5.24.2.svg
+231 | 3.21.png: User:Юкатан | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_3.21.svg
+232 | Life of Riley | Public domain | https://commons.wikimedia.org/wiki/File:RU_road_sign_5.5.svg
+233 | Life of Riley | Public domain | https://commons.wikimedia.org/wiki/File:RU_road_sign_5.8.svg
+234 | Юкатан | CC BY-SA 3.0 | https://commons.wikimedia.org/wiki/File:RU_road_sign_1.22.svg

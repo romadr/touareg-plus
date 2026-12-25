@@ -1,0 +1,53 @@
+--- a/controller/clusterd.c
++++ b/controller/clusterd.c
+@@ -15,4 +15,14 @@
+ #include "aeabi_shim.h"
+ #include "startup.h"
++#include "perf.h"
++static unsigned starts,timeouts;
++static void tp_launch(int pid,unsigned long long start,long long wait){
++    if(!tp_measuring())return;
++    char b[160];
++    struct timespec t;
++    long long wall=clock_gettime(CLOCK_REALTIME,&t)?-1LL:(long long)t.tv_sec*1000+t.tv_nsec/1000000;
++    int n=snprintf(b,sizeof b,"%d %llu %lld %lld %u %u\n",pid,start,wait,wall,starts,timeouts);
++    tp_sample("/tmp/tp_perf_bind",b,n,sizeof b);
++}
+ #include "yandex_position.h"
+ #include "stream_state.h"
+@@ -303,5 +313,5 @@
+     const char *did = getenv("CL_DISPID");
+     if (!did || !*did) { setenv("CL_DISPID", "58", 1); did = "58"; }
+-    char show_seq[64]; snprintf(show_seq, sizeof show_seq, "hold%s,33;rate10;st", did);   /* ours on top, native 33 kept underneath */
++    const char *show_seq = "hold58;rate10;st";   /* display 4: CarPlay alone until release */
+     const char *back_seq = getenv("CL_BACKSEQ") ? getenv("CL_BACKSEQ") : "unhold;33;vis1;rate10;st";
+     logm("clusterd start", getpid());
+@@ -348,5 +358,5 @@
+                     waze_guidance_reset(&waze_guidance);
+                 }
+-                logm("renderer started", child);
++                ++starts; tp_launch(child,launched,-1);
+             } else if (stage < 2) {
+                 char rb[32];
+@@ -360,5 +370,5 @@
+                         display_held = custom_map;
+                         stage = 2; shown_t = time(NULL);
+-                        logm("TP1 rebind elapsed_ms", (int)dt);
++                        tp_launch(child,launched,(long long)dt);
+                         logm("renderer window ready, cluster list set (s after start)", (int)(shown_t - started));
+                     }
+@@ -373,4 +383,5 @@
+                     }
+                 } else if (action == TP_RESTART) {
++                    ++timeouts; tp_launch(child,launched,-2);
+                     kill(child, SIGTERM); usleep(500000); kill(child, SIGKILL);
+                     waitpid(child, NULL, 0); logm("renderer window not ready after 8 s, restarting", child); child = 0;
+--- a/classic/cluster.c
++++ b/classic/cluster.c
+@@ -1342,5 +1342,5 @@
+         int rfd = open("/tmp/cl_render_ready", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+         if (rfd >= 0) { char rb[16]; int rl = snprintf(rb, sizeof rb, "%d\n", (int)getpid()); write(rfd, rb, rl); close(rfd); }
+-        LOG("window ready (cl_render_ready written)\n");
++        tp.ready=now_us()/1000ULL;
+         g_rdbg = 0;
+     }

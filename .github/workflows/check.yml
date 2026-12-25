@@ -1,0 +1,21 @@
+name: Touareg+
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  public:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install libcurl headers for the update tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libcurl4-openssl-dev
+      - run: make test screens
+      - uses: actions/upload-artifact@v4
+        with:
+          name: touareg-plus-install-screens
+          path: build/screens/*.jpg
+          if-no-files-found: error

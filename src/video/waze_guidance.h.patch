@@ -1,0 +1,65 @@
+--- a/controller/waze_guidance.h
++++ b/controller/waze_guidance.h
+@@ -1,4 +1,12 @@
+-/* Only the current route can grant Waze the shared fixed crop. */
++/* A short-lived source hint belongs only to the current video stream. */
++typedef struct {
++    time_t source_seen;
++    time_t ended_at;
++    int active;
++} waze_guidance_state;
++
++enum { WAZE_SOURCE_WINDOW_SECONDS = 5 };
++
+ static int waze_source_name(const char *app)
+ {
+     return strlen(app) == 4 &&
+@@ -8,11 +16,42 @@
+            (app[3] == 'E' || app[3] == 'e');
+ }
+ 
+-static int waze_guidance_active(int was_waze, int nav, const char *live_app,
+-                                time_t snapshot, time_t stream_start)
++static void waze_guidance_reset(waze_guidance_state *state)
+ {
+-    if (!nav) return 0;
+-    if (!live_app[0]) return was_waze;
+-    if (!waze_source_name(live_app)) return 0;
+-    return was_waze || (stream_start > 0 && snapshot >= stream_start);
++    state->source_seen = 0;
++    state->ended_at = 0;
++    state->active = 0;
+ }
++
++static void waze_guidance_update(waze_guidance_state *state, int connected,
++                                 int route_active, const char *app,
++                                 time_t snapshot, time_t stream_start, time_t now)
++{
++    const int waze_named = waze_source_name(app);
++    if (!connected || (app[0] && !waze_named) ||
++        stream_start <= 0 || snapshot < stream_start || snapshot > now) {
++        waze_guidance_reset(state);
++        return;
++    }
++
++    if (!route_active) {
++        if (state->active) {
++            state->source_seen = 0;
++            state->ended_at = snapshot;
++            state->active = 0;
++        } else if (waze_named && snapshot > state->ended_at &&
++                   now - snapshot <= WAZE_SOURCE_WINDOW_SECONDS) {
++            state->source_seen = snapshot;
++        }
++        return;
++    }
++
++    /* The app name and route status may appear in separate snapshots.
++     * Require both. A preview alone cannot select the fixed crop. */
++    if (waze_named ||
++        (state->source_seen && snapshot >= state->source_seen &&
++         now - state->source_seen <= WAZE_SOURCE_WINDOW_SECONDS)) {
++        state->active = 1;
++    }
++    state->source_seen = 0;
++}

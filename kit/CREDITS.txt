@@ -1,0 +1,26 @@
+Touareg+ 1.0.13 • local P2869 candidate • non-commercial use only
+Based on Touarego Community C11 Classic. Includes the C11.3 Waze changes.
+Renderer derived from fifthBro (CC BY-NC-SA 4.0) and the European C11 port.
+Startup and video ideas from a78c7 v25.3, including per-surface decode, luma sizing and early window readiness.
+TP1.1.6 receiver derives from C11 QUELLEN/C9/native/stream, retaining the Classic header.
+GOP removal, AU markers, ZeroDisplayDelay and reference count handling follow a78c7 v25.3.
+Includes work by luka-dev and LawPaul. See the original notices and terms in this directory.
+https://github.com/a78c7/touareg-cn-carplay-mods/releases/tag/v25.3
+https://github.com/fifthBro/mh2p-cluster
+https://github.com/LawPaul/MH2p_SD_ModKit
+Touareg+ camera and road alerts from https://openspeedcam.net/ (RU, Strelka full and four category selections).
+See ru-tpr1.manifest for the snapshot, count, file names and SHA-256 checksums.
+Russian navigation and radar speech synthesized with Microsoft ru-RU-SvetlanaNeural and ru-RU-DmitryNeural.
+Personal listening build. No Microsoft software or model weights included.
+Original synthesized alert tones for Touareg+ (Bright and Accent).
+Route state and atomic publishing changes derive from fifthBro and luka-dev in C11 QUELLEN/C9/wired.
+Source changes are kept under src/video and src/guidance in the local Touareg+ project. No commercial use.
+
+https://github.com/luka-dev/mib2q-carplay-rgi
+https://github.com/LawPaul/MH2p_CarPlay
+Wireless settings adapted from MH2p_CarPlay Post (LawPaul, 2025, CC BY-NC-SA 4.0).
+Added local backup, per-bit verification and restore. Requires active App-Connect.
+https://github.com/jonyking/Touareg-MH2p-Fullscreen-CarPlay
+Reference for earlier geometry. New CarPlay-only 1664x752 delta in Touareg+.
+Additional notices in Credits/C11, NAVBOX.txt and HUD-SIGNS.txt.
+Local candidate. No permission to redistribute proprietary files is implied.

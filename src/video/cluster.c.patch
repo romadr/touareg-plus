@@ -1,0 +1,835 @@
+--- a/classic/cluster.c
++++ b/classic/cluster.c
+@@ -1439,16 +1439,6 @@
+ static void on_sigusr1(int sig) { (void)sig; g_resume_requested = 1; }
+ static void on_sigusr2(int sig) { (void)sig; g_pause_requested  = 1; }
+ 
+-/* Boot canim splash on first h264 resume: blit embedded fifthBro canim into
+- * post_win at resume time, hold for 2s while decoder warms in background,
+- * then resume normal posting. _shown_in_session prevents re-splash on
+- * subsequent pause↔resume cycles within the same h264 child lifetime. */
+-static int      g_boot_splash_shown_in_session = 0;
+-static uint64_t g_boot_splash_until_ms        = 0;
+-static int      g_boot_splash_post_done       = 0;  /* one-shot: post latest
+-    decoded buffer the moment the 2s splash window expires. Without this,
+-    if the decoder is idle (no new H.264 data) when 2s elapses, cb_display_picture
+-    never fires and the boot canim stays on screen forever. */
+ /* Heartbeat re-post: when the decoder goes idle (phone stops sending H.264,
+  * e.g. AA loading splash → wait for user nav), cb_display_picture stops
+  * firing, no new posts arrive, and the compositor releases post_win's buffer
+@@ -1462,6 +1452,7 @@
+  * Earlier this section had its own `#define DISP_W 1280` / `DISP_H 860`
+  * which shadowed the statics for all code from here to EOF — removed. */
+ #define MAX_SURFACES 8
++#include "access_unit.h"
+ 
+ /* ------------------------------------------------------------------ */
+ /*  NvMedia function types (all loaded via dlsym)                     */
+@@ -1568,6 +1559,7 @@
+     void* surfaces[MAX_SURFACES];
+     int   surf_refcount[MAX_SURFACES];
+     int   num_surfaces;
++    int   max_refs;
+     int   width;
+     int   height;
+     int   frames_decoded;
+@@ -1600,26 +1592,12 @@
+     GLuint prog;
+     GLint  pos_loc, uv_loc;
+     int    scr_ready;
+-    /* canim splash buffer loaded once at h264 child startup; staged here
+-     * and later memcpy'd into canim_pixmap in setup_screen. NULL if load
+-     * failed — pause then leaves the last decoded frame frozen. */
+-    uint8_t* canim_buf;
+-    /* Pixmap holding the canim splash at post_win buffer dimensions
+-     * (g_dec.width × g_dec.height). Filled once in setup_screen from
+-     * canim_buf, then on each pause we screen_blit it into post_bufs[pidx]
+-     * and screen_post_window — same blit mechanism the mixer path uses.
+-     * Single window on disp 33, no second-window competition. */
+-    screen_pixmap_t canim_pixmap;
+-    screen_buffer_t canim_pix_buf;
+-    /* Second pixmap holding the fifthBro boot canim from the embedded
+-     * boot_canim_data array. Painted into post_win on first resume of the
+-     * h264 session for 2s while the decoder warms in background. */
+-    screen_pixmap_t boot_pixmap;
+-    screen_buffer_t boot_pix_buf;
+ } DecoderState;
+ 
+ static DecoderState g_dec = {0};
+ static int g_stream_resize_pending;
++static unsigned char tp_bad[MAX_SURFACES];
++#include "metrics.h"
+ 
+ /* ------------------------------------------------------------------ */
+ /*  Screen display setup (display 33)                                 */
+@@ -1671,8 +1649,9 @@
+             return -1;
+         }
+     }
+-    int bh_yv12 = ((height * 3 / 2) + 63) & ~63;
+-    int dec_buffer_size[2] = { width, bh_yv12 };  /* YV12 storage incl. chroma planes */
++    /* Screen allocates chroma planes. Supply aligned luma height only. */
++    int bh_yv12 = (height + 15) & ~15;
++    int dec_buffer_size[2] = { width, bh_yv12 };  /* YV12 luma */
+     int dec_visible_size[2] = { width, height };  /* visible Y-plane dims */
+     int dec_fmt = 13;          /* YV12 */
+     int dec_usage = 0x480;     /* gal0's exact usage */
+@@ -1782,141 +1761,8 @@
+         id_rc, vis_rc, idbuf, got_vis, MAX_SURFACES,
+         g_dec.post_bufs[0], g_dec.post_bufs[1]);
+ 
+-    /* --- canim_pixmap: CPU-writable pixmap holding the Porsche splash at
+-     * post_win buffer dimensions. On pause, screen_blit copies it into the
+-     * next post_buf — same screen API mechanism the mixer-output path uses
+-     * (USE_SCREEN_BLIT) every frame. Single window (post_win) owns disp 33
+-     * throughout; no second-window competition, no VISIBLE flip, no z-order. */
+-    if (g_dec.canim_buf) {
+-        int prc = screen_create_pixmap(&g_dec.canim_pixmap, g_dec.scr_ctx);
+-        if (prc) {
+-            LOG("  canim_pixmap create failed rc=%d errno=%d — splash disabled\n",
+-                prc, errno);
+-            g_dec.canim_pixmap = NULL;
+-        } else {
+-            int pix_fmt = SCREEN_FORMAT_RGBX8888;
+-            int pix_usage = SCREEN_USAGE_WRITE | SCREEN_USAGE_NATIVE;
+-            int pix_size[2] = { width, height };
+-            screen_set_pixmap_property_iv(g_dec.canim_pixmap, SCREEN_PROPERTY_FORMAT,      &pix_fmt);
+-            screen_set_pixmap_property_iv(g_dec.canim_pixmap, SCREEN_PROPERTY_USAGE,       &pix_usage);
+-            screen_set_pixmap_property_iv(g_dec.canim_pixmap, SCREEN_PROPERTY_BUFFER_SIZE, pix_size);
+-            int pbrc;
+-            do {
+-                pbrc = screen_create_pixmap_buffer(g_dec.canim_pixmap);
+-            } while (pbrc < 0 && errno == EINTR);
+-            if (pbrc) {
+-                LOG("  canim_pixmap buffer failed rc=%d errno=%d — splash disabled\n",
+-                    pbrc, errno);
+-                screen_destroy_pixmap(g_dec.canim_pixmap);
+-                g_dec.canim_pixmap = NULL;
+-            } else {
+-                g_dec.canim_pix_buf = NULL;
+-                screen_get_pixmap_property_pv(g_dec.canim_pixmap,
+-                                              SCREEN_PROPERTY_RENDER_BUFFERS,
+-                                              (void**)&g_dec.canim_pix_buf);
+-                void* pix_ptr = NULL;
+-                int pix_stride = 0;
+-                screen_get_buffer_property_pv(g_dec.canim_pix_buf,
+-                                              SCREEN_PROPERTY_POINTER, &pix_ptr);
+-                screen_get_buffer_property_iv(g_dec.canim_pix_buf,
+-                                              SCREEN_PROPERTY_STRIDE, &pix_stride);
+-                /* Re-render the canim into the pixmap at post_buf dimensions.
+-                 * canim_load_into_buf handles centering + crop/pad — does not
+-                 * need to match the staging canim_buf (DISP_W × DISP_H).
+-                 * swap_rb=0 → RGBA byte order, same as the mixer's RGBA
+-                 * sibling output (screen_blit is identity-blit between
+-                 * RGBX8888 buffers, no R/B swap). */
+-                if (pix_ptr && pix_stride > 0) {
+-                    int lr = canim_load_into_buf(CANIM_DEFAULT_PATH, pix_ptr,
+-                                                 pix_stride, width, height, 0);
+-                    LOG("  canim_pixmap: %dx%d stride=%d ptr=%p load_rc=%d\n",
+-                        width, height, pix_stride, pix_ptr, lr);
+-                    if (lr != 0) {
+-                        screen_destroy_pixmap(g_dec.canim_pixmap);
+-                        g_dec.canim_pixmap = NULL;
+-                        g_dec.canim_pix_buf = NULL;
+-                    }
+-                } else {
+-                    LOG("  canim_pixmap: %dx%d ptr=%p stride=%d — no CPU access, "
+-                        "splash disabled\n", width, height, pix_ptr, pix_stride);
+-                    screen_destroy_pixmap(g_dec.canim_pixmap);
+-                    g_dec.canim_pixmap = NULL;
+-                    g_dec.canim_pix_buf = NULL;
+-                }
+-            }
+-        }
+-    } else {
+-        LOG("  canim_pixmap: skipped (canim_buf not loaded — splash disabled)\n");
+-    }
+-
+-    /* --- boot_pixmap: holds the embedded fifthBro boot canim. Painted
+-     * into post_win on first resume so the cluster shows the splash while
+-     * the decoder warms in background. Sized to post_win buffer dims so
+-     * the blit is identity (no scaling). */
+-    {
+-        int prc = screen_create_pixmap(&g_dec.boot_pixmap, g_dec.scr_ctx);
+-        if (prc) {
+-            LOG("  boot_pixmap create failed rc=%d errno=%d — boot splash disabled\n",
+-                prc, errno);
+-            g_dec.boot_pixmap = NULL;
+-        } else {
+-            int pix_fmt = SCREEN_FORMAT_RGBX8888;
+-            int pix_usage = SCREEN_USAGE_WRITE | SCREEN_USAGE_NATIVE;
+-            int pix_size[2] = { width, height };
+-            screen_set_pixmap_property_iv(g_dec.boot_pixmap, SCREEN_PROPERTY_FORMAT,      &pix_fmt);
+-            screen_set_pixmap_property_iv(g_dec.boot_pixmap, SCREEN_PROPERTY_USAGE,       &pix_usage);
+-            screen_set_pixmap_property_iv(g_dec.boot_pixmap, SCREEN_PROPERTY_BUFFER_SIZE, pix_size);
+-            int pbrc;
+-            do { pbrc = screen_create_pixmap_buffer(g_dec.boot_pixmap); } while (pbrc < 0 && errno == EINTR);
+-            if (pbrc) {
+-                LOG("  boot_pixmap buffer failed rc=%d errno=%d — boot splash disabled\n",
+-                    pbrc, errno);
+-                screen_destroy_pixmap(g_dec.boot_pixmap);
+-                g_dec.boot_pixmap = NULL;
+-            } else {
+-                g_dec.boot_pix_buf = NULL;
+-                screen_get_pixmap_property_pv(g_dec.boot_pixmap,
+-                                              SCREEN_PROPERTY_RENDER_BUFFERS,
+-                                              (void**)&g_dec.boot_pix_buf);
+-                void* bpix_ptr = NULL;
+-                int   bpix_stride = 0;
+-                screen_get_buffer_property_pv(g_dec.boot_pix_buf,
+-                                              SCREEN_PROPERTY_POINTER, &bpix_ptr);
+-                screen_get_buffer_property_iv(g_dec.boot_pix_buf,
+-                                              SCREEN_PROPERTY_STRIDE, &bpix_stride);
+-                if (bpix_ptr && bpix_stride > 0) {
+-                    int lr = canim_load_from_mem(boot_canim_data, boot_canim_data_len,
+-                                                 (uint8_t*)bpix_ptr, bpix_stride,
+-                                                 width, height, 0);
+-                    LOG("  boot_pixmap: %dx%d stride=%d ptr=%p load_rc=%d\n",
+-                        width, height, bpix_stride, bpix_ptr, lr);
+-                    if (lr != 0) {
+-                        screen_destroy_pixmap(g_dec.boot_pixmap);
+-                        g_dec.boot_pixmap = NULL;
+-                        g_dec.boot_pix_buf = NULL;
+-                    }
+-                } else {
+-                    LOG("  boot_pixmap: no CPU access — boot splash disabled\n");
+-                    screen_destroy_pixmap(g_dec.boot_pixmap);
+-                    g_dec.boot_pixmap = NULL;
+-                    g_dec.boot_pix_buf = NULL;
+-                }
+-            }
+-        }
+-    }
+-
+-    /* NvxScreen siblings for post buffers — these will be the decoder's
+-     * write targets (gal0 pattern). Decoder writes YV12 directly into the
+-     * post_buf's GPU memory; no mixer copy step needed. */
+-    if (nv.SiblingCreate && g_dec.device) {
+-        int i;
+-        for (i = 0; i < MAX_SURFACES; i++) {
+-            int sr = nv.SiblingCreate(g_dec.device, g_dec.post_bufs[i], &g_dec.scr_siblings[i]);
+-            LOG("  sibling[%d]: rc=%d nv_surf=%p\n", i, sr, g_dec.scr_siblings[i]);
+-            if (sr != 0) g_dec.scr_siblings[i] = NULL;
+-        }
+-    }
+-
++    /* Screen blits into the output window directly. Only the decoder
++     * needs NvMedia siblings. No boot or pause pixmaps for H.264. */
+ #if 0 /* OPTION B: read_pix + egl_win + EGL + GL all unused — post_win renders YV12 directly. */
+     /* Read pixmap: screen_read_window target (CPU-readable RGBA) */
+     rc = screen_create_pixmap(&g_dec.read_pix, g_dec.scr_ctx);
+@@ -2057,28 +1903,6 @@
+         g_rdbg = 0;
+     }
+ 
+-    /* If a resume signal arrived BEFORE setup_screen ran (race: Java often
+-     * sends resume right after prepare, faster than the first NAL arrives),
+-     * apply_stage_signals already consumed it with scr_ready=0 and skipped
+-     * the boot splash. Fire it here now that boot_pixmap exists. */
+-    if (!g_boot_splash_shown_in_session && g_render_stage == STAGE_RENDERING &&
+-        g_dec.boot_pixmap && g_dec.boot_pix_buf) {
+-        int pidx = g_dec.post_buf_idx;
+-        g_dec.post_buf_idx = (pidx + 1) % MAX_SURFACES;
+-        int ba[] = { SCREEN_BLIT_END };
+-        int br = screen_blit(g_dec.scr_ctx, g_dec.post_bufs[pidx],
+-                             g_dec.boot_pix_buf, ba);
+-        int dirty[4] = { 0, 0, width, height };
+-        screen_post_window(g_dec.post_win, g_dec.post_bufs[pidx], 1, dirty, 0);
+-        screen_flush_context(g_dec.scr_ctx, 0);
+-        g_boot_splash_until_ms         = now_us() / 1000ULL + 2000ULL;
+-        g_boot_splash_shown_in_session = 1;
+-        g_last_posted_pidx             = pidx;
+-        g_last_post_ms                 = now_us() / 1000ULL;
+-        LOG("setup_screen: late-fire boot splash 2s (blit rc=%d pidx=%d)\n",
+-            br, pidx);
+-    }
+-
+     sigprocmask(SIG_SETMASK, &old_sig_mask, NULL);
+     return 0;
+ }
+@@ -2087,10 +1911,12 @@
+ /*  Parser callbacks                                                  */
+ /* ------------------------------------------------------------------ */
+ 
+-/* BeginSequence: SPS parsed → create decoder + mixer + surfaces */
++/* CN v25.3 sequence layout: [4] = decode buffers, [5] = progressive flag. */
+ static int cb_begin_sequence(void* user, int* si) {
+     if (!si || g_stream_resize_pending) return 0;
+-    int w = si[10], h = si[0xb], dpb = si[5];
++    int w = si[10] > 0 ? si[10] : si[8];
++    int h = si[11] > 0 ? si[11] : si[9];
++    int n_dec = si[4], progressive = si[5];
+     if (w <= 0 || h <= 0) return 0;
+     /* Reject the new sequence before changing the size of existing allocations. */
+     if (g_dec.width > 0 && g_dec.height > 0 &&
+@@ -2100,42 +1926,39 @@
+                     g_dec.width, g_dec.height, w, h);
+         return 0;
+     }
+-    int bs_size = si[0x16];
+-    if (bs_size < 0x80000) bs_size = 0x100000;
+-    int nbuf = dpb + 4; if (nbuf < 4) nbuf = 4; if (nbuf > MAX_SURFACES) nbuf = MAX_SURFACES;
+-
+-    LOG("BeginSequence: %dx%d dpb=%d bs_size=0x%x\n", w, h, dpb, bs_size);
++    int bs_size = si[0x16] < 0x100000 ? 0x100000 : si[0x16];
++    int count = n_dec < 3 ? 3 : n_dec;
++    int refs = count - 1;
++    if (refs < 8) refs = 8;
++    if (refs > 16) refs = 16;
++    int inputs = count < 8 ? count : 8;
++    /* CN asks for at least ten buffers, capped at the actual surface pool.
++     * Our Classic window has eight. Reference capacity is a distinct limit. */
++    int nbuf = MAX_SURFACES;
++    LOG("BeginSequence: %dx%d n_dec=%d prog=%d max_refs=%d in_bufs=%d nbuf=%d bs_size=0x%x\n",
++        w, h, n_dec, progressive, refs, inputs, nbuf, bs_size);
+     g_dec.width = w;
+     g_dec.height = h;
+-
+-    /* Setup screen display FIRST — siblings must exist before we use them
+-     * as decoder targets (gal0 sibling-as-target pattern). */
+-    if (!g_dec.scr_ready) setup_screen(w, h);
+-
+-    /* Create decoder */
+-    if (!g_dec.decoder && nv.DecoderCreate) {
+-        g_dec.decoder = nv.DecoderCreate(0, (uint32_t)w, (uint32_t)h,
+-                                          (uint32_t)dpb, (uint32_t)bs_size, (uint32_t)nbuf, 0);
+-        LOG("  decoder=%p\n", g_dec.decoder);
+-        if (g_dec.decoder && nv.DecoderSetAttr) {
+-            int dpb_val = dpb;
+-            nv.DecoderSetAttr(g_dec.decoder, 1, &dpb_val);
+-        }
+-    }
+-
+-    /* Mixer no longer used (siblings-as-target mode), but keep create for
+-     * possible fallback. */
+-    if (!g_dec.mixer && nv.MixerCreate && g_dec.device) {
+-        float aspect = (float)w / (float)h;
+-        g_dec.mixer = nv.MixerCreate(g_dec.device, (uint32_t)w, (uint32_t)h, aspect,
+-                                      0,0,0,0,0,0,0,0, 0x20000, 0);
+-        LOG("  mixer=%p (unused; siblings are decode targets)\n", g_dec.mixer);
+-    }
+-
+-    /* OPTION B-PRIME v1: decode_siblings (YV12, from decode_win) as decoder
+-     * targets. These DO get the TVMR +8 flag set after decode (proven in
+-     * Option B basic config). Mixer will read these and render YV12 → RGBA
+-     * into post_win's siblings. */
++    if (!g_dec.scr_ready && setup_screen(w, h) != 0) {
++        g_stream_resize_pending = 1;
++        return 0;
++    }
++    if (g_dec.decoder && refs > g_dec.max_refs) {
++        if (!nv.DecoderDestroy) { g_stream_resize_pending = 1; return 0; }
++        nv.DecoderDestroy(g_dec.decoder);
++        g_dec.decoder = NULL;
++    }
++    if (!g_dec.decoder) {
++        g_dec.decoder = nv.DecoderCreate(0, w, h, refs, bs_size, inputs, 0);
++        if (!g_dec.decoder) {
++            rdbg_printf("TP1.1 decoder creation failed refs=%d\n", refs);
++            g_stream_resize_pending = 1;
++            return 0;
++        }
++        g_dec.max_refs = refs;
++        if (nv.DecoderSetAttr) nv.DecoderSetAttr(g_dec.decoder, 1, &progressive);
++    }
++
+     if (g_dec.num_surfaces == 0) {
+         g_dec.num_surfaces = MAX_SURFACES;
+         for (int i = 0; i < MAX_SURFACES; i++) {
+@@ -2235,7 +2058,11 @@
+     int* curr_pic = (int*)pi[2];
+     if (!curr_pic) return 1;
+     void* target_surface = (void*)curr_pic[2];
+-    if (!target_surface) return 1;
++    int slot = -1;
++    for (int i=0; target_surface && i<MAX_SURFACES; ++i)
++        if (target_surface == g_dec.decode_siblings[i]) { slot=i; break; }
++    if (slot < 0) { ++tp.bad_decode; return 1; }
++    tp_bad[slot] = 1;
+ 
+     /* gal writes a frame counter to pCurrPic[5] before DecoderRender
+      * (see gal.c:169320-169321). TVMR may dereference through pCurrPic. */
+@@ -2246,20 +2073,16 @@
+      * from pd[14] / pd[13] (see gal.c:169314-169315). MUST be static — TVMR
+      * may read it asynchronously after this returns. */
+     static struct { void* pBitstreamData; uint32_t nBitstreamDataLen; uint32_t pad[6]; }
+-        bs_desc __attribute__((aligned(8)));
+-    bs_desc.pBitstreamData    = (void*)(uintptr_t)pi[14];
+-    bs_desc.nBitstreamDataLen = (uint32_t)pi[13];
+-
+-    /* Translate parser output to NvMedia pic_info (per gal::nvSetParamsH264) */
+-    static uint8_t nv_pi[1024] __attribute__((aligned(8)));
+-    cl_translate_h264_pd(pic_info, nv_pi);
+-
+-    int rc = nv.DecoderRender(g_dec.decoder, target_surface, nv_pi, 1, &bs_desc);
+-    g_dec.frames_decoded++;
+-    if (g_dec.frames_decoded <= 5 || (g_dec.frames_decoded % 100) == 0) {
+-        LOG("DecodePicture: rc=%d surface=%p frame=%d bs_len=%u\n",
+-            rc, target_surface, g_dec.frames_decoded, bs_desc.nBitstreamDataLen);
+-    }
++        desc[MAX_SURFACES] __attribute__((aligned(8)));
++    static uint8_t params[MAX_SURFACES][1024] __attribute__((aligned(8)));
++    desc[slot].pBitstreamData = (void*)(uintptr_t)pi[14];
++    desc[slot].nBitstreamDataLen = (uint32_t)pi[13];
++    cl_translate_h264_pd(pic_info, params[slot]);
++    int rc = nv.DecoderRender(g_dec.decoder, target_surface, params[slot], 1, &desc[slot]);
++    /* Finish reading the bitstream before the parser releases the chunk. */
++    if (rc == 0 && nv.SurfaceWait) rc = nv.SurfaceWait(target_surface, 0);
++    if (rc == 0) { tp_bad[slot] = 0; ++g_dec.frames_decoded; }
++    else ++tp.bad_decode;
+     return 1;
+ }
+ 
+@@ -2386,15 +2209,29 @@
+ static int g_last_clean_didx = -1, g_have_clean_didx = 0;
+ static int g_last_blit_attribs[19];
+ 
+-static void cl_flush_blits_idle(void) {
++static int tp_copy(screen_buffer_t dst, int idx, int *attrs) {
++    int rc;
++    if (!dst) { ++tp.no_dst; return 0; }
++    do {
++        rc = screen_blit(g_dec.scr_ctx, dst, g_dec.decode_bufs[idx], attrs);
++    } while (rc < 0 && errno == EINTR);
++    if (rc) ++tp.blit_fail;
++    return rc == 0;
++}
++static int cl_flush_blits_idle(void) {
+     static int (*flush_blits)(screen_context_t, int) = NULL;
+     static int looked = 0;
+     if (!looked) {
+         looked = 1;
+         flush_blits = (int (*)(screen_context_t, int))dlsym(RTLD_DEFAULT, "screen_flush_blits");
+     }
+-    if (flush_blits) flush_blits(g_dec.scr_ctx, SCREEN_WAIT_IDLE);
+-    else screen_flush_context(g_dec.scr_ctx, SCREEN_WAIT_IDLE);
++    int rc;
++    do {
++        rc = flush_blits ? flush_blits(g_dec.scr_ctx, SCREEN_WAIT_IDLE) :
++                           screen_flush_context(g_dec.scr_ctx, SCREEN_WAIT_IDLE);
++    } while (rc < 0 && errno == EINTR);
++    if (rc) ++tp.blit_fail;
++    return rc == 0;
+ }
+ 
+ static screen_buffer_t g_last_posted_buf = NULL;
+@@ -2437,11 +2274,12 @@
+         rdbg_printf("screen_post_window failed rc=%d errno=%d pidx=%d\n", rc, errno, pidx);
+     }
+     screen_flush_context(g_dec.scr_ctx, 0);
+-    if(rc!=0)return;
++    if(rc!=0){++tp.post_fail;return;}
+     g_last_posted_buf  = dst;
+     g_last_posted_pidx = (pidx >= 0) ? pidx : 0;
+     uint64_t now_ms    = now_us() / 1000ULL;
+     g_last_post_ms     = now_ms;
++    tp_success(now_ms, is_real_frame);
+     if (is_real_frame) g_last_real_post_ms = now_ms;
+ }
+ 
+@@ -2468,17 +2306,14 @@
+     /* 突发多帧连解节流收尾：距上次真实帧送显满 20ms 后立即补齐最新锁定解码帧的同步 Blit + Post */
+     if (g_batch_deferred && g_have_clean_didx && g_last_clean_didx >= 0 &&
+         g_dec.scr_ready && g_render_stage == STAGE_RENDERING &&
+-        (now_us() / 1000ULL) >= g_boot_splash_until_ms &&
+         (now_us() / 1000ULL) - g_last_real_post_ms >= 20) {
+         g_batch_deferred = 0;
+         int pidx = -1;
+         screen_buffer_t dst = cl_pick_render_buf(&pidx);
+-        if (dst) {
+-            screen_blit(g_dec.scr_ctx, dst, g_dec.decode_bufs[g_last_clean_didx], g_last_blit_attribs);
++        if (tp_copy(dst, g_last_clean_didx, g_last_blit_attribs)) {
+             dash_tick();
+             dash_overlay_buf(dst);
+-            cl_flush_blits_idle();
+-            cl_post_buf(dst, pidx, 1);
++            if (cl_flush_blits_idle()) cl_post_buf(dst, pidx, 1);
+         }
+     }
+     /* idle refresh: no decoded frame for 300 ms (or 33 ms while smooth bar interpolation is active) -> re-blit pinned clean base frame into a real back buffer */
+@@ -2486,15 +2321,12 @@
+     if (g_dec.scr_ready && g_render_stage == STAGE_RENDERING && g_last_posted_pidx >= 0 &&
+         g_have_clean_didx && g_last_clean_didx >= 0 &&
+         (now_us() / 1000ULL) - g_last_post_ms >= idle_iv &&
+-        (now_us() / 1000ULL) >= g_boot_splash_until_ms &&
+         dash_tick()) {
+         int pidx = -1;
+         screen_buffer_t dst = cl_pick_render_buf(&pidx);
+-        if (dst) {
+-            screen_blit(g_dec.scr_ctx, dst, g_dec.decode_bufs[g_last_clean_didx], g_last_blit_attribs);
++        if (tp_copy(dst, g_last_clean_didx, g_last_blit_attribs)) {
+             dash_overlay_buf(dst);
+-            cl_flush_blits_idle();
+-            cl_post_buf(dst, pidx, 0);
++            if (cl_flush_blits_idle()) cl_post_buf(dst, pidx, 0);
+         }
+     }
+ #endif
+@@ -2505,83 +2337,29 @@
+             screen_set_window_property_iv(g_dec.post_win, SCREEN_PROPERTY_VISIBLE, &vis);
+             screen_flush_context(g_dec.scr_ctx, 0);
+         }
+-        /* First resume of this h264 child: paint embedded boot canim into
+-         * post_win and hold for 2s while the decoder warms in background.
+-         * cb_display_picture's post path checks g_boot_splash_until_ms and
+-         * skips its own screen_post_window during that window. */
+-        if (!g_boot_splash_shown_in_session && g_dec.scr_ready &&
+-            g_dec.boot_pixmap && g_dec.boot_pix_buf) {
+-            int pidx = -1;
+-            screen_buffer_t dst = cl_pick_render_buf(&pidx);
+-            int ba[] = { SCREEN_BLIT_END };
+-            int br = dst ? screen_blit(g_dec.scr_ctx, dst, g_dec.boot_pix_buf, ba) : -1;
+-            cl_flush_blits_idle();
+-            cl_post_buf(dst, pidx, 0);
+-            g_boot_splash_until_ms         = now_us() / 1000ULL + 2000ULL;
+-            g_boot_splash_shown_in_session = 1;
+-            LOG("h264: resume → boot splash 2s (blit rc=%d pidx=%d), "
+-                "decoder warms in background\n", br, pidx);
+-        }
+         g_render_stage = STAGE_RENDERING;
+         LOG("h264: resume → RENDERING (frame=%d)\n", g_dec.frames_displayed);
+     }
+     if (g_pause_requested) {
+         g_pause_requested = 0;
+-        if (g_dec.scr_ready && g_dec.canim_pixmap && g_dec.canim_pix_buf) {
+-            int pidx = -1;
+-            screen_buffer_t dst = cl_pick_render_buf(&pidx);
+-            int blit_attribs[] = { SCREEN_BLIT_END };
+-            int br = dst ? screen_blit(g_dec.scr_ctx, dst, g_dec.canim_pix_buf, blit_attribs) : -1;
+-            cl_flush_blits_idle();
+-            cl_post_buf(dst, pidx, 0);
+-            LOG("h264: pause → PAUSED, canim blit rc=%d posted to pidx=%d "
+-                "(frame=%d)\n", br, pidx, g_dec.frames_displayed);
+-        } else {
+-            LOG("h264: pause → PAUSED, no canim (scr_ready=%d pixmap=%p buf=%p) "
+-                "(frame=%d)\n", g_dec.scr_ready, (void*)g_dec.canim_pixmap,
+-                (void*)g_dec.canim_pix_buf, g_dec.frames_displayed);
+-        }
++        g_batch_deferred = 0;
+         g_render_stage = STAGE_PAUSED;
+-    }
+-
+-    /* After the boot splash 2s window expires, force a post of the pinned clean
+-     * decoded frame into a fresh back buffer once. */
+-    if (!g_boot_splash_post_done && g_boot_splash_until_ms > 0 &&
+-        g_dec.scr_ready && g_render_stage == STAGE_RENDERING &&
+-        (now_us() / 1000ULL) >= g_boot_splash_until_ms) {
+-        g_boot_splash_post_done = 1;
+-#ifdef USE_DASH
+-        if (g_have_clean_didx && g_last_clean_didx >= 0) {
+-            int pidx = -1;
+-            screen_buffer_t dst = cl_pick_render_buf(&pidx);
+-            if (dst) {
+-                screen_blit(g_dec.scr_ctx, dst, g_dec.decode_bufs[g_last_clean_didx], g_last_blit_attribs);
+-                dash_tick();
+-                dash_overlay_buf(dst);
+-                cl_flush_blits_idle();
+-                cl_post_buf(dst, pidx, 0);
+-                LOG("h264: boot splash 2s elapsed, posted pinned frame pidx=%d\n", pidx);
+-            }
+-        }
+-#endif
+     }
+ 
+     /* v21.1 Heartbeat: only when truly idle (>500ms without any post), blit the pinned clean frame
+      * into a genuine back buffer from SCREEN_PROPERTY_RENDER_BUFFERS — NEVER re-post the active front buffer! */
+     if (g_dec.scr_ready && g_render_stage == STAGE_RENDERING &&
+-        g_last_posted_pidx >= 0 && (now_us() / 1000ULL) >= g_boot_splash_until_ms) {
++        g_last_posted_pidx >= 0) {
+         uint64_t now_ms = now_us() / 1000ULL;
+         if (now_ms - g_last_post_ms > 500) {
+ #ifdef USE_DASH
+             if (g_have_clean_didx && g_last_clean_didx >= 0) {
+                 int pidx = -1;
+                 screen_buffer_t dst = cl_pick_render_buf(&pidx);
+-                if (dst) {
+-                    screen_blit(g_dec.scr_ctx, dst, g_dec.decode_bufs[g_last_clean_didx], g_last_blit_attribs);
++                if (tp_copy(dst, g_last_clean_didx, g_last_blit_attribs)) {
+                     dash_tick();
+                     dash_overlay_buf(dst);
+-                    cl_flush_blits_idle();
+-                    cl_post_buf(dst, pidx, 0);
++                    if (cl_flush_blits_idle()) cl_post_buf(dst, pidx, 0);
+                 }
+             }
+ #endif
+@@ -2733,21 +2511,6 @@
+     void* yuv_surface = (void*)di[2];
+     if (!yuv_surface) return 1;
+ 
+-    if (!g_dec.scr_siblings[0] || !g_dec.mixer || !nv.MixerRender) {
+-        if (nv.SurfaceWait) nv.SurfaceWait(yuv_surface, 0);
+-        if (g_dec.frames_displayed <= 3)
+-            LOG("DisplayPicture: frame=%d missing dst_sibling/mixer/MixerRender\n",
+-                g_dec.frames_displayed);
+-        return 1;
+-    }
+-
+-    struct timespec ts0, ts1, ts2, ts3;
+-    clock_gettime(CLOCK_MONOTONIC, &ts0);
+-
+-    /* Wait for decoder before mixer reads */
+-    if (nv.SurfaceWait) nv.SurfaceWait(yuv_surface, 0);
+-    clock_gettime(CLOCK_MONOTONIC, &ts1);
+-
+     int pidx = -1;
+     void* dst_sibling = NULL;
+ 
+@@ -2760,7 +2523,7 @@
+     for (int i = 0; i < MAX_SURFACES; i++) {
+         if (g_dec.decode_siblings[i] == yuv_surface) { didx = i; break; }
+     }
+-    if (didx < 0) didx = 0;
++    if (didx < 0 || tp_bad[didx]) return 1;
+     /* Compute src/dst rects from g_h264_args (mode / zoom / pan / xres / yres).
+      * Source = visible Y-plane area (g_dec.width × g_dec.height) inside the
+      * larger YV12 buffer. Destination = post_win render buffer (xres × yres,
+@@ -2836,6 +2599,7 @@
+     };
+     carpos_tick(didx);
+ #ifdef USE_DASH
++    if (g_batch_deferred) ++tp.coalesced;
+     g_pinned_didx = didx;
+     g_last_clean_didx = didx;
+     memcpy(g_last_blit_attribs, blit_attribs, sizeof(blit_attribs));
+@@ -2843,7 +2607,6 @@
+ #endif
+     /* 若 Wi-Fi 抖动积压导致距上次送显不足 20ms，合并跳过中间帧 Blit/Post，保留已锁定的最新解码帧在满 20ms 时送显 */
+     if (g_render_stage == STAGE_RENDERING &&
+-        (now_us() / 1000ULL) >= g_boot_splash_until_ms &&
+         g_last_posted_pidx >= 0 &&
+         g_last_real_post_ms > 0 &&
+         (now_us() / 1000ULL) - g_last_real_post_ms < 20) {
+@@ -2852,16 +2615,13 @@
+     }
+     g_batch_deferred = 0;
+     screen_buffer_t dst_buf = cl_pick_render_buf(&pidx);
+-    if (!dst_buf) return 1;
+-    dst_sibling = (pidx >= 0 && pidx < MAX_SURFACES) ? g_dec.scr_siblings[pidx] : NULL;
+-    int mr = screen_blit(g_dec.scr_ctx, dst_buf,
+-                         g_dec.decode_bufs[didx], blit_attribs);
++    if (!tp_copy(dst_buf, didx, blit_attribs)) return 1;
+ #ifdef USE_DASH
+     dash_tick();
+     dash_overlay_buf(dst_buf);
+ #endif
+     /* 同步等待 GPU 2D Blit 完成（~1ms）：确保送显缓冲 100% 绘制完毕，且返回后解码表面释放不会被下一圈硬件解码提前覆写 */
+-    cl_flush_blits_idle();
++    if (!cl_flush_blits_idle()) return 1;
+ #elif defined(USE_NVMEDIA2D)
+     pidx = cl_pick_next_pidx();
+     screen_buffer_t dst_buf = g_dec.post_bufs[pidx];
+@@ -2885,26 +2645,8 @@
+     int mr = nv.MixerRender(g_dec.mixer, dst_sibling, 0, video_desc, 0, 0, 0);
+     if (nv.SurfaceWait) nv.SurfaceWait(dst_sibling, 0);
+ #endif
+-    clock_gettime(CLOCK_MONOTONIC, &ts2);
+-
+-    /* Post the RGBA buffer to cluster displayable, but ONLY if rendering.
+-     * In PREPARE/PAUSED we still blit (so the latest frame is ready to be posted
+-     * on the next resume) but skip the post itself. */
+-    if (g_render_stage == STAGE_RENDERING &&
+-        (now_us() / 1000ULL) >= g_boot_splash_until_ms) {
++    if (g_render_stage == STAGE_RENDERING)
+         cl_post_buf(dst_buf, pidx, 1);
+-    }
+-    clock_gettime(CLOCK_MONOTONIC, &ts3);
+-
+-    if (g_dec.frames_displayed <= 3 || (g_dec.frames_displayed % 100) == 0) {
+-        long us_wait  = (ts1.tv_sec-ts0.tv_sec)*1000000L + (ts1.tv_nsec-ts0.tv_nsec)/1000L;
+-        long us_mix   = (ts2.tv_sec-ts1.tv_sec)*1000000L + (ts2.tv_nsec-ts1.tv_nsec)/1000L;
+-        long us_post  = (ts3.tv_sec-ts2.tv_sec)*1000000L + (ts3.tv_nsec-ts2.tv_nsec)/1000L;
+-        long us_total = (ts3.tv_sec-ts0.tv_sec)*1000000L + (ts3.tv_nsec-ts0.tv_nsec)/1000L;
+-        LOG("frame=%d wait=%ldus mixer=%ldus(rc=%d) post+flush=%ldus total=%ldus pidx=%d\n",
+-            g_dec.frames_displayed, us_wait, us_mix, mr, us_post, us_total, pidx);
+-    }
+-
+     return 1;
+ }
+ 
+@@ -2917,7 +2659,7 @@
+      * num_surfaces was set, refcounts, and surfaces[] pointers. */
+     static int alloc_dbg = 0;
+     alloc_dbg++;
+-    if (alloc_dbg <= 12 || (alloc_dbg % 100) == 0) {
++    if ((g_rdbg || g_verbose) && (alloc_dbg <= 12 || (alloc_dbg % 100) == 0)) {
+         char rcbuf[64]; int o = 0;
+         for (int i = 0; i < g_dec.num_surfaces && o < 60; i++)
+             o += snprintf(rcbuf + o, sizeof(rcbuf) - o, "%d%s",
+@@ -2962,6 +2704,7 @@
+             }
+         }
+     }
++    ++tp.no_slot;
+     /* Failure path: dump full state so we can see WHY no surface was free. */
+     {
+         char rcbuf[80]; int o = 0;
+@@ -3068,13 +2811,6 @@
+         if (prepare_mode) {
+             g_render_stage = STAGE_PREPARE;
+         }
+-        /* skip_boot_splash=1 (set by daemon when the boot splash has already
+-         * been used this boot) pre-flags the splash as shown so this h264
+-         * child doesn't replay fifthBro after disconnect+reconnect. */
+-        if (get_arg_f(argc, argv, "skip_boot_splash", 0.0f) > 0.5f) {
+-            g_boot_splash_shown_in_session = 1;
+-            LOG("h264: skip_boot_splash=1 — fifthBro splash suppressed this session\n");
+-        }
+         signal(SIGUSR1, on_sigusr1);
+         signal(SIGUSR2, on_sigusr2);
+         LOG("h264 stage=%s (SIGUSR1=resume SIGUSR2=pause SIGTERM=exit)\n",
+@@ -3102,7 +2838,15 @@
+     /* Open SHM */
+     LOG("waiting for SHM %s...\n", CLUSTER_SHM_NAME);
+     int sfd = -1;
+-    while (sfd < 0) { sfd = shm_open(CLUSTER_SHM_NAME, O_RDONLY, 0); usleep(500000); }
++    for (;;) {
++        struct stat size;
++        sfd = shm_open(CLUSTER_SHM_NAME, O_RDONLY, 0);
++        if (sfd >= 0) {
++            if (fstat(sfd, &size) == 0 && size.st_size >= (off_t)sizeof(cluster_h264_shm_t)) break;
++            close(sfd);
++        }
++        usleep(100000);
++    }
+     cluster_h264_shm_t* shm = (cluster_h264_shm_t*)mmap(NULL, sizeof(*shm),
+         PROT_READ, MAP_SHARED, sfd, 0);
+     close(sfd);
+@@ -3181,24 +2925,12 @@
+     if (!parser) { LOG("video_parser_create FAILED\n"); return 1; }
+     LOG("parser=%p\n", parser);
+ 
+-    float fps = 30.0f;
+-    nv.ParserSetAttr(parser, 9, 4, &fps);
+-
+-    /* Load canim splash into a CPU buffer once. h264 child paints it into
+-     * post_buf on STAGE_PAUSED so disp 33 stays owned by post_win throughout
+-     * the session — no separate canim_splash process competing for the
+-     * displaymanager binding. RGBA byte order (no R/B swap) because post_buf
+-     * goes directly to screen_post_window without a shader. */
+-    g_dec.canim_buf = (uint8_t*)malloc((size_t)DISP_W * DISP_H * 4);
+-    if (g_dec.canim_buf) {
+-        if (canim_load_into_buf(CANIM_DEFAULT_PATH, g_dec.canim_buf,
+-                                DISP_W * 4, DISP_W, DISP_H, 0) != 0) {
+-            LOG("h264: canim load failed — STAGE_PAUSED will show last frame instead\n");
+-            free(g_dec.canim_buf);
+-            g_dec.canim_buf = NULL;
+-        } else {
+-            LOG("h264: canim splash loaded for STAGE_PAUSED overlay\n");
+-        }
++    if (nv.ParserSetAttr) {
++        float fps = 30.0f;
++        uint8_t zero_delay = 1;
++        nv.ParserSetAttr(parser, 9, sizeof fps, &fps);
++        int rc = nv.ParserSetAttr(parser, 4, sizeof zero_delay, &zero_delay);
++        LOG("TP1.1 ZeroDisplayDelay request rc=%d\n", rc);
+     }
+ 
+     /* Main decode loop: read from SHM, feed to parser. Start from CURRENT
+@@ -3209,6 +2941,7 @@
+     uint64_t t0 = now_us();
+     (void)t0;
+     r87_ready();
++    tp_snapshot(t0/1000ULL);
+ 
+     LOG("decode loop started (wp=%u total=%u, waiting for NEW H.264 data)...\n",
+         read_pos, last_total);
+@@ -3220,11 +2953,14 @@
+          * never run. Polling here ensures canim still gets painted on pause
+          * even with no new frames in flight. */
+         apply_stage_signals();
++        static unsigned polls;
++        if ((++polls & 63u) == 0) tp_snapshot(now_us()/1000ULL);
+         int ring_avail=r87_poll_ring((volatile unsigned int *)shm,last_total,read_pos);
+         if(ring_avail==0){usleep(1000);continue;}
+         uint32_t total=r87_total();
+-        if(ring_avail<0){read_pos=r87_wp();last_total=total;continue;}
++        if(ring_avail<0){++tp.ring_reset;read_pos=r87_wp();last_total=total;continue;}
+         uint32_t avail=(uint32_t)ring_avail;
++        if (avail > tp.peak_bytes) tp.peak_bytes = avail;
+ 
+         /* Read into contiguous buffer */
+         uint8_t* chunk = (uint8_t*)malloc(avail);
+@@ -3238,6 +2974,7 @@
+             memcpy(chunk + first, shm->ring, avail - first);
+         }
+         if(!r87_copy_ok((volatile unsigned int *)shm)){
++            ++tp.ring_reset;
+             free(chunk);read_pos=shm->write_pos;last_total=shm->total_bytes;continue;
+         }
+         read_pos = (read_pos + avail) % CLUSTER_RING_SIZE;
+@@ -3248,7 +2985,7 @@
+ 
+         /* Feed directly to parser — it handles NAL discovery internally.
+          * Log first chunks and any NAL start codes we see for diagnostics. */
+-        if (feed_count < 10 || (feed_count % 500) == 0) {
++        if ((g_rdbg || g_verbose) && (feed_count < 10 || (feed_count % 500) == 0)) {
+             LOG("feed %d: %u bytes, first16=[%02x %02x %02x %02x %02x %02x %02x %02x"
+                 " %02x %02x %02x %02x %02x %02x %02x %02x]\n",
+                 feed_count + 1, avail,
+@@ -3282,11 +3019,18 @@
+             if (nal_count == 0) LOG("  NO NAL start codes found in %u bytes!\n", avail);
+         }
+ 
+-        uint32_t parse_data[9] = {0};
+-        parse_data[0] = (uint32_t)chunk;
+-        parse_data[1] = avail;
+-
+-        int pr = nv.ParserParse(parser, parse_data);
++        /* Pass whole pictures separately even when one read spans a burst. */
++        size_t offset = 0;
++        while (offset < avail && !g_stream_resize_pending) {
++            size_t left = avail - offset;
++            size_t picture = tp_picture_size(chunk + offset, left);
++            uintptr_t parse_data[9] = {0};
++            parse_data[0] = (uintptr_t)(chunk + offset);
++            parse_data[1] = picture ? picture : left;
++            parse_data[3] = picture != 0;
++            nv.ParserParse(parser, parse_data);
++            offset += picture ? picture : left;
++        }
+         if (g_stream_resize_pending) {
+             free(chunk);
+             /* clusterd reaps the child, requests an IDR and awaits its replacement. */
+@@ -3294,41 +3038,6 @@
+         }
+         feed_count++;
+ 
+-        /* Periodic rate snapshot — log every 250 frames decoded (so it fires
+-         * regardless of whether feeds are big-and-rare or small-and-frequent).
+-         * Tells us if we're skipping frames vs being rate-limited by the
+-         * phone via TCP backpressure. */
+-        static int next_log_frames = 250;
+-        if (feed_count <= 10 || g_dec.frames_decoded >= next_log_frames) {
+-            static uint64_t last_t = 0;
+-            static uint32_t last_bytes = 0;
+-            static int last_dec = 0, last_disp = 0;
+-            uint64_t now = now_us();
+-            if (last_t == 0) {
+-                last_t = now; last_bytes = total;
+-                last_dec = g_dec.frames_decoded; last_disp = g_dec.frames_displayed;
+-                LOG("parse rc=%d, decoded=%d displayed=%d (feed %d) ring_avail=%u\n",
+-                    pr, g_dec.frames_decoded, g_dec.frames_displayed, feed_count, avail);
+-            } else {
+-                double secs = (double)(now - last_t) / 1e6;
+-                if (secs > 0.0) {
+-                    uint32_t dbytes = total - last_bytes;
+-                    int ddec  = g_dec.frames_decoded  - last_dec;
+-                    int ddisp = g_dec.frames_displayed - last_disp;
+-                    double prod_kbps = (double)dbytes * 8.0 / secs / 1000.0;
+-                    double dec_fps  = (double)ddec  / secs;
+-                    double disp_fps = (double)ddisp / secs;
+-                    LOG("parse rc=%d, decoded=%d displayed=%d (feed %d) ring_avail=%u "
+-                        "producer=%.1fkbps decode_fps=%.1f display_fps=%.1f%s\n",
+-                        pr, g_dec.frames_decoded, g_dec.frames_displayed, feed_count, avail,
+-                        prod_kbps, dec_fps, disp_fps,
+-                        avail > (CLUSTER_RING_SIZE * 3 / 4) ? " RING_NEAR_FULL!" : "");
+-                    last_t = now; last_bytes = total;
+-                    last_dec = g_dec.frames_decoded; last_disp = g_dec.frames_displayed;
+-                }
+-            }
+-            if (g_dec.frames_decoded >= next_log_frames) next_log_frames += 250;
+-        }
+         free(chunk);
+     }
+ 

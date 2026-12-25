@@ -1,0 +1,93 @@
+--- a/classic/cluster.c
++++ b/classic/cluster.c
+@@ -663,18 +663,5 @@
+ static int g_rdbg = 1;
+ static uint64_t now_us(void);
+-static void rdbg_printf(const char *fmt, ...) {
+-    static int fd = -2;
+-    if (fd == -2) {
+-        struct stat st;
+-        if (stat("/tmp/cl_render_dbg", &st) == 0 && st.st_size > 65536) unlink("/tmp/cl_render_dbg");
+-        fd = open("/tmp/cl_render_dbg", O_WRONLY | O_CREAT | O_APPEND, 0666);
+-        if (fd >= 0) { char h[64]; int n = snprintf(h, sizeof h, "=== pid %d\n", (int)getpid()); write(fd, h, n); }
+-    }
+-    static int total;
+-    if (fd < 0 || total > 48000) return;                         /* a run that never gets its window: keep the start */
+-    char b[320]; int n = snprintf(b, sizeof b, "[%llu] ", (unsigned long long)(now_us() / 1000ULL));
+-    va_list ap; va_start(ap, fmt); int m = vsnprintf(b + n, sizeof b - n, fmt, ap); va_end(ap);
+-    if (m > (int)sizeof b - n - 1) m = (int)sizeof b - n - 1;
+-    if (m > 0) { write(fd, b, n + m); total += n + m; }
++static void rdbg_printf(const char *fmt, ...) { (void)0;
+ }
+ #define LOG(...) do { if (g_verbose) printf(__VA_ARGS__); if (g_rdbg) rdbg_printf(__VA_ARGS__); } while(0)
+@@ -2403,11 +2390,5 @@
+ 
+ /* state for troubleshooting (the renderer's own log is off in normal runs): /tmp/cl_car_dbg, rewritten on change */
+-static void carpos_dbg(const char *what, int a, int b) {
+-    static char last[96];
+-    char m[96]; int n = snprintf(m, sizeof m, "%s %d %d\n", what, a, b);
+-    if (!strcmp(m, last)) return;
+-    strcpy(last, m);
+-    int fd = open("/tmp/cl_car_dbg", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+-    if (fd >= 0) { write(fd, m, n); close(fd); }
++static void carpos_dbg(const char *what, int a, int b) { (void)0;
+ }
+ 
+--- a/controller/clusterd.c
++++ b/controller/clusterd.c
+@@ -22,5 +22,5 @@
+ 
+ static void logm(const char *m, int v) {
+-    FILE *f = fopen("/tmp/clusterd.log", "a");
++    FILE *f = NULL;
+     if (f) { fprintf(f, "[%ld] %s %d\n", (long)time(NULL), m, v); fclose(f); }
+ }
+@@ -62,5 +62,5 @@
+ }
+ static void logs(const char *m) {
+-    FILE *f = fopen("/tmp/clusterd.log", "a");
++    FILE *f = NULL;
+     if (f) { fprintf(f, "[%ld] %s\n", (long)time(NULL), m); fclose(f); }
+ }
+@@ -162,5 +162,5 @@
+     static int lanes_seen = 0;
+     if (!*nav) lanes_seen = 0;
+-    else if (lanes && !lanes_seen) { lanes_seen = 1; FILE *lf = fopen("/tmp/clusterd.log", "a"); if (lf) { fprintf(lf, "[%ld] lane data in this guidance (amap_turn=%d): turn compensation %s\n", (long)time(NULL), mode, mode == 2 ? "off" : "unchanged"); fclose(lf); } }
++    else if (lanes && !lanes_seen) { lanes_seen = 1; FILE *lf = NULL; if (lf) { fprintf(lf, "[%ld] lane data in this guidance (amap_turn=%d): turn compensation %s\n", (long)time(NULL), mode, mode == 2 ? "off" : "unchanged"); fclose(lf); } }
+     g_mode = mode;
+     int turn_on = mode == 1 || (mode == 2 && !lanes_seen && g_fresh == 1);
+@@ -407,5 +407,5 @@
+                     char b[32]; snprintf(b, sizeof b, "va %d", v);
+                     if (send_cmd(b)) {
+-                        FILE *f = fopen("/tmp/clusterd.log", "a");
++                        FILE *f = NULL;
+                         if (f) { fprintf(f, "[%ld] auto va %d (app=%s nav=%d)\n", (long)time(NULL), v, app, tp_yandex_name(app) ? map.guiding : nav); fclose(f); }
+                         auto_va = v;
+--- a/cl_probe.c
++++ b/cl_probe.c
+@@ -140,4 +140,5 @@
+ 
+ static void plog(const char *fmt, ...) {
++    return;
+     if (g_fd < 0) return;
+     char buf[1024]; struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+@@ -149,4 +150,5 @@
+ }
+ static void plog_cf(const char *tag, const void *obj, size_t maxlen) {
++    return;
+     if (g_fd < 0) return;
+     if (!obj) { plog("%s: (null)", tag); return; }
+@@ -164,11 +166,7 @@
+ static void init_once(void) {
+     struct stat st;
+-    g_log = (stat("/tmp/cl_probe_on", &st) == 0);
++    /* The release never collects raw requests or per-frame traces. */
++    g_log = 0;
+     g_alt = (stat("/tmp/cl_alt_on", &st) == 0);
+-    if (g_log || g_alt) {
+-        g_fd = open("/tmp/cl_probe.log", O_WRONLY | O_CREAT | O_APPEND, 0666);
+-        if (g_fd >= 0) fchmod(g_fd, 0666);
+-    }
+-    p_asprintf = (asprintf_t)dlsym(RTLD_DEFAULT, "ASPrintF");
+     if (g_alt) shm_init_early = 1;
+     plog("cl_alt TP1.1.6 loaded pid=%d uid=%d log=%d alt=%d", getpid(), getuid(), g_log, g_alt);

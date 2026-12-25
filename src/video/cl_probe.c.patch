@@ -1,0 +1,322 @@
+--- a/cl_probe.c
++++ b/cl_probe.c
+@@ -62,11 +62,12 @@
+ #define VA_MAX 32
+ static int g_va[VA_MAX][4], g_va_n;
+ #define VA_N g_va_n
++#include "speed_limit.h"
+ static const char *UI_URLS[] = {
+-    "maps:/car/instrumentcluster/map?showETA=no&maneuverLayout=no&showSpeedLimit=no",   /* 0: map only */
+-    "maps:/car/instrumentcluster/map?showETA=yes&maneuverLayout=no&showSpeedLimit=no",  /* 1: map + ETA card */
+-    "maps:/car/instrumentcluster?showETA=yes&showSpeedLimit=no",                        /* 2: map + turn card + ETA */
+-    "maps:/car/instrumentcluster?showETA=no&showSpeedLimit=no",                         /* 3: map + turn card */
++    "maps:/car/instrumentcluster/map?showETA=no&maneuverLayout=no&" TP_LIMIT_PARAM,   /* 0: map only */
++    "maps:/car/instrumentcluster/map?showETA=yes&maneuverLayout=no&" TP_LIMIT_PARAM,  /* 1: map + ETA card */
++    "maps:/car/instrumentcluster?showETA=yes&" TP_LIMIT_PARAM,                        /* 2: map + turn card + ETA */
++    "maps:/car/instrumentcluster?showETA=no&" TP_LIMIT_PARAM,                         /* 3: map + turn card */
+ };
+ #define UI_N ((int)(sizeof UI_URLS / sizeof UI_URLS[0]))
+ static void plog(const char *fmt, ...);
+@@ -170,14 +171,18 @@
+     }
+     p_asprintf = (asprintf_t)dlsym(RTLD_DEFAULT, "ASPrintF");
+     if (g_alt) shm_init_early = 1;
+-    plog("cl_alt v19.3 loaded pid=%d uid=%d log=%d alt=%d", getpid(), getuid(), g_log, g_alt);
++    plog("cl_alt TP1.1.5 loaded pid=%d uid=%d log=%d alt=%d", getpid(), getuid(), g_log, g_alt);
+ }
+ static pthread_once_t g_once = PTHREAD_ONCE_INIT;
+ #define INIT() pthread_once(&g_once, init_once)
+ __attribute__((constructor)) static void ctor(void) { INIT(); }
++__attribute__((destructor)) static void tp_exit(void) {
++    if (g_fd >= 0) write(g_fd, "tp: unload\n", sizeof("tp: unload\n") - 1);
++}
+ 
+ static int cf_init(void) {
+     if (cf_ready) return cf_ready > 0;
++    plog("tp: cf enter");
+     R(cf_str, "CFStringCreateWithCString"); R(cf_arrm, "CFArrayCreateMutable"); R(cf_arrmcopy, "CFArrayCreateMutableCopy");
+     R(cf_arrapp, "CFArrayAppendValue"); R(cf_arrcount, "CFArrayGetCount"); R(cf_arrget, "CFArrayGetValueAtIndex");
+     R(cf_rel, "CFRelease"); R(cf_ret, "CFRetain"); R(cf_dictset, "CFDictionarySetValue"); R(cf_dictm, "CFDictionaryCreateMutable");
+@@ -299,14 +304,18 @@
+     plog("cluster setNightMode %d rc=%d", night, rc);
+     return rc;
+ }
+-static char g_cluster_url[512];      /* from the phone's suggestUI (AMap sends none) */
++static char g_cluster_url[TP_URL_BYTES];      /* from the phone's suggestUI (AMap sends none) */
+ static volatile int g_ui = -1;        /* runtime override ("ui N" command), else g_cfg_ui */
+-static const char *cluster_url(void) {
++static void show_cluster_ui(void) {
+     int u = g_ui >= 0 ? g_ui : g_cfg_ui;
+-    if (u >= 0 && u < UI_N) return UI_URLS[u];
+-    return g_cluster_url[0] ? g_cluster_url : UI_URLS[0];
+-}
+-#define CLUSTER_URL cluster_url()
++    char suggested[TP_URL_BYTES];
++    pthread_mutex_lock(&g_lk);
++    memcpy(suggested, g_cluster_url, sizeof suggested);
++    pthread_mutex_unlock(&g_lk);
++    const char *url = u >= 0 && u < UI_N ? UI_URLS[u] :
++                      suggested[0] ? suggested : UI_URLS[0];
++    send_cmd("showUI", url);
++}
+ /* v15: one-line status for quick checks: cat /tmp/cl_status */
+ static volatile int st_info, st_ctl, st_s111, st_rx, st_ui; static volatile unsigned long st_frames, st_idr;
+ static void write_status(const char *ev) {
+@@ -356,7 +365,7 @@
+     int fd = shm_open(SHM_NAME, O_RDWR | O_CREAT, 0666);
+     if (fd < 0) { plog("shm: open errno=%d", errno); return; }
+     fchmod(fd, 0666);
+-    if (ftruncate(fd, sizeof(h264_shm_t)) < 0) plog("shm: ftruncate errno=%d", errno);
++    if (ftruncate(fd, sizeof(h264_shm_t)) < 0) { plog("shm: ftruncate errno=%d", errno); close(fd); return; }
+     void *p = mmap(NULL, sizeof(h264_shm_t), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+     close(fd);
+     if (p == MAP_FAILED) { plog("shm: mmap errno=%d", errno); return; }
+@@ -364,15 +373,9 @@
+     g_shm->magic = SHM_MAGIC;
+     plog("shm: ready %s (wp=%u total=%u)", SHM_NAME, g_shm->write_pos, g_shm->total_bytes);
+ }
+-#define GOP_MAX (8u << 20)
+-static uint8_t *g_gop; static uint32_t g_gopn; static int g_gop_valid;
+-static void gop_reset(void) { g_gopn = 0; g_gop_valid = 1; }
+-static void gop_add(const uint8_t *d, uint32_t n) {
+-    if (!g_gop_valid) return;
+-    if (!g_gop) g_gop = malloc(GOP_MAX);
+-    if (!g_gop || g_gopn + n > GOP_MAX) { g_gop_valid = 0; return; }
+-    memcpy(g_gop + g_gopn, d, n); g_gopn += n;
+-}
++/* TP1.1: only the live video ring survives between access units. */
++#define TP_RECEIVER
++#include "access_unit.h"
+ static void shm_write(const uint8_t *d, uint32_t n) {
+     if (!g_shm || !n || n >= SHM_RING) return;
+     uint32_t wp = g_shm->write_pos, first = SHM_RING - wp;
+@@ -413,8 +416,7 @@
+     plog("rx: phone connected fd=%d chacha=%d", fd, g_have_ckey);
+     st_rx = 1; st_frames = 0; st_idr = 0; st_ui = 0; write_status("rx_connected");
+     shm_init();
+-    uint32_t shm_hb = 1;
+-    if (g_shm) g_shm->flags = (shm_hb << 8) | 1u;
++    if (g_shm) g_shm->flags = 1u; /* Classic C8/C11 active flag */
+     uint8_t hdr[128]; uint8_t *body = NULL, *ab = NULL; size_t cap = 0, abcap = 0;
+     uint8_t ps[512]; size_t psn = 0; int lensz = 4;
+     unsigned long frames = 0, bytes = 0, idr = 0, badnal = 0, cfg = 0, opc[256] = {0}, small0 = 0; uint64_t nonce = 0;
+@@ -427,15 +429,12 @@
+         uint32_t bs = hdr[0] | hdr[1] << 8 | hdr[2] << 16 | (uint32_t)hdr[3] << 24;
+         unsigned op = hdr[4];
+         if (bs > 4u << 20) { plog("rx: bodySize %u too big, abort", bs); break; }
+-        if (bs > cap) { body = realloc(body, bs); cap = bs; }
++        if (bs > cap) {
++            uint8_t *next = realloc(body, bs);
++            if (!next) { plog("rx: frame allocation failed"); break; }
++            body = next; cap = bs;
++        }
+         if (bs && read_exact(fd, body, bs)) break;
+-        /* C9 / upstream v21.1: only complete packets prove stream liveness.
+-         * Preserve the shared header layout; upper 24 flag bits hold the sequence. */
+-        if (g_shm) {
+-            shm_hb = (shm_hb + 1u) & 0x00ffffffu;
+-            if (!shm_hb) shm_hb = 1u;
+-            g_shm->flags = (shm_hb << 8) | 1u;
+-        }
+         bytes += bs; opc[op & 255]++;
+         if ((op != 0 && op != 5 && opc[op] <= 5) || (op == 0 && bs <= 16 && ++small0 <= 5))
+             plog("rx: op=%u body=%u hdr=%02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x", op, bs, hdr[4],hdr[5],hdr[6],hdr[7],hdr[8],hdr[9],hdr[10],hdr[11],hdr[12],hdr[13],hdr[14],hdr[15]);
+@@ -449,30 +448,26 @@
+             uint32_t n = bs - 16;
+             cc_aead_decrypt(g_ckey, nonce++, body, n);
+             frames++;
+-            if (abcap < n + psn + 64) { abcap = n + psn + 64; ab = realloc(ab, abcap); }
+-            size_t p = 0, w = 0; int isidr = 0, good = 1;
+-            while (p + lensz <= n) {
+-                uint32_t L = 0; for (int i = 0; i < lensz; i++) L = (L << 8) | body[p + i];
+-                p += lensz;
+-                if (!L || p + L > n) { good = 0; break; }
+-                if ((body[p] & 0x1f) == 5) isidr = 1;
+-                memcpy(ab + w, sc, 4); memcpy(ab + w + 4, body + p, L); w += 4 + L; p += L;
++            const uint8_t *picture;
++            size_t size;
++            int isidr;
++            if (tp_pack_au(body, n, lensz, ps, psn, &ab, &abcap, &picture, &size, &isidr)) {
++                if (isidr) {
++                    idr++; st_idr = idr;
++                    plog("rx: IDR #%lu at frame %lu", idr, frames);
++                }
++                shm_write(picture, (uint32_t)size);
++            } else {
++                ++badnal;
++                if (badnal <= 3) plog("rx: invalid or oversized picture %lu", frames);
+             }
+-            if (!good) { badnal++; if (badnal <= 3) plog("rx: bad NAL structure frame %lu (nonce desync?)", frames); continue; }
+-            if (isidr) {
+-                idr++; st_idr = idr;
+-                gop_reset();
+-                if (psn) { shm_write(ps, psn); gop_add(ps, psn); }
+-                plog("rx: IDR #%lu at frame %lu", idr, frames);
+-            }
+-            shm_write(ab, w); gop_add(ab, w);
+         }
+         clock_gettime(CLOCK_MONOTONIC, &t);
+         g_last_rx_ms = (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+         long el = t.tv_sec - t0.tv_sec;
+         st_frames = frames;
+         if (!ui_sent && idr > 0) {
+-            send_cmd("showUI", CLUSTER_URL);
++            show_cluster_ui();
+             send_cluster_night(g_night < 0 ? 0 : g_night);
+             send_cmd_ex("updateViewArea", NULL, "viewAreaIndex", g_cfg_va, "animationDurationMillis", 0, 1);
+             ui_sent = 1; st_ui = 1; write_status("ui_sent");
+@@ -502,27 +497,22 @@
+                 strncpy(last_cb, cb, sizeof last_cb - 1);
+                 if (first && el < 2) { plog("cmd file present at start, ignoring: %s", cb); }
+                 else {
+-                    int n = 1; char w[16] = ""; sscanf(cb, "%15s %d", w, &n); if (n < 1) n = 1; if (n > 10) n = 10;
++                    int n = 1; char w[16] = ""; int fields = sscanf(cb, "%15s %d", w, &n);
+                     plog("cmd file: %s %d", w, n);
+                     if (!strcmp(w, "idr")) send_cmd("forceKeyFrame", NULL);
+                     else if (!strcmp(w, "va")) {      /* "va N": switch safe-area preset live */
+-                        int v = 0; sscanf(cb, "%*s %d", &v);
+-                        if (v >= 0 && v < VA_N) { g_cfg_va = v; send_cmd_ex("updateViewArea", NULL, "viewAreaIndex", v, "animationDurationMillis", 0, 1); write_status("va"); }
++                        if (fields == 2 && n >= 0 && n < VA_N) { g_cfg_va = n; send_cmd_ex("updateViewArea", NULL, "viewAreaIndex", n, "animationDurationMillis", 0, 1); write_status("va"); }
+                     } else if (!strcmp(w, "ui")) {    /* "ui N": switch cluster scene URL live (-1 = suggested/default) */
+                         int v = -1; sscanf(cb, "%*s %d", &v);
+                         g_ui = (v >= 0 && v < UI_N) ? v : -1;
+-                        send_cmd("showUI", CLUSTER_URL); write_status("ui");
++                        show_cluster_ui(); write_status("ui");
+                     }
+-                    else if (!strcmp(w, "zoomin") || !strcmp(w, "zoomout"))
++                    else if (!strcmp(w, "zoomin") || !strcmp(w, "zoomout")) {
++                        if (n < 1) n = 1; if (n > 10) n = 10;
+                         for (int z = 0; z < n; z++) {   /* v19.2: no 300 ms stall of this receive loop per step */
+                             if (z) usleep(60000);
+                             send_cmd_ex("changeMapZoomLevel", NULL, "zoomDirection", w[4] == 'i' ? 0 : 1, NULL, 0, 0);
+                         }
+-                    else if (!strcmp(w, "replay")) {
+-                        if (g_gop_valid && g_gopn) {
+-                            uint32_t off = 0; while (off < g_gopn) { uint32_t c = g_gopn - off > 65536 ? 65536 : g_gopn - off; shm_write(g_gop + off, c); off += c; }
+-                            plog("rx: replayed GOP %u bytes", g_gopn);
+-                        } else plog("rx: replay unavailable (valid=%d n=%u)", g_gop_valid, g_gopn);
+                     }
+                 }
+             }
+@@ -591,14 +581,48 @@
+  * (the phone is demonstrably alive). Without cluster packets the original timeout runs as before, so a phone
+  * that really left is still detected. Every other select() caller goes straight through. */
+ typedef int (*fn_select_t)(int, fd_set *, fd_set *, fd_set *, struct timeval *);
++/* Compare against our own entry, independent of ELF symbol interposition. */
++extern __typeof__(select) tp_select_entry __attribute__((alias("select"),visibility("hidden")));
+ EXPORT int select(int n, fd_set *r, fd_set *w, fd_set *e, struct timeval *tv) {
+     static fn_select_t real;
+-    if (!real) real = (fn_select_t)dlsym(RTLD_NEXT, "select");
+-    if (!real) { errno = ENOSYS; return -1; }
+-    if (!tv || tv->tv_sec < 20 || !g_alt) return real(n, r, w, e, tv);
++    /* This can be the first call after loading. Do not take the logger lock,
++     * allocate memory, or write once per poll. Keep the caller's errno. */
++    static int traced, returned;
++    int trace = g_fd >= 0 && !__atomic_load_n(&traced, __ATOMIC_RELAXED) &&
++        !__atomic_exchange_n(&traced, 1, __ATOMIC_RELAXED);
++    int saved = trace ? errno : 0;
++#define TP_STAGE(msg) ((void)write(g_fd, "tp: " msg "\n", sizeof("tp: " msg "\n") - 1))
++    if (trace) TP_STAGE("select enter");
++    fn_select_t call = __atomic_load_n(&real, __ATOMIC_ACQUIRE);
++    if (!call) {
++        fn_select_t next = (fn_select_t)dlsym(RTLD_NEXT, "select");
++        if (next && next != tp_select_entry) {
++            call = next;
++            __atomic_store_n(&real, call, __ATOMIC_RELEASE);
++        }
++        else if (trace) {
++            if (next) TP_STAGE("select self"); else TP_STAGE("select unresolved");
++        }
++    }
++    if (trace) {
++        if (call) TP_STAGE("select resolved");
++        errno = saved;
++    }
++    if (!call) { errno = ENOSYS; return -1; }
++    if (!tv || tv->tv_sec < 20 || !g_alt) {
++        int rc = call(n, r, w, e, tv);
++        if (g_fd >= 0 && !__atomic_load_n(&returned, __ATOMIC_RELAXED) &&
++            !__atomic_exchange_n(&returned, 1, __ATOMIC_RELAXED)) {
++            int error = errno;
++            if (rc >= 0) TP_STAGE("select returned"); else TP_STAGE("select error");
++            errno = error;
++        }
++        return rc;
++    }
++#undef TP_STAGE
+     char nm[48] = "";
+-    if (pthread_getname_np(pthread_self(), nm, sizeof nm) != 0 || strcmp(nm, "AirPlayKeepAliveReceiver")) return real(n, r, w, e, tv);
+-    if (access("/mnt/app/eso/bin/apps/cluster/ka_off", F_OK) == 0) return real(n, r, w, e, tv);   /* switch: old behaviour */
++    if (pthread_getname_np(pthread_self(), nm, sizeof nm) != 0 || strcmp(nm, "AirPlayKeepAliveReceiver")) return call(n, r, w, e, tv);
++    if (access("/mnt/app/eso/bin/apps/cluster/ka_off", F_OK) == 0) return call(n, r, w, e, tv);   /* switch: old behaviour */
+     fd_set r0, w0, e0;
+     if (r) r0 = *r;
+     if (w) w0 = *w;
+@@ -611,7 +635,7 @@
+         if (r) *r = r0;
+         if (w) *w = w0;
+         if (e) *e = e0;
+-        int rc = real(n, r, w, e, &t);
++        int rc = call(n, r, w, e, &t);
+         if (rc != 0) {
+             if (held) plog("keepalive: idle wait ended rc=%d after %lld ms (held by cluster stream)", rc, mono_ms() - start);
+             return rc;
+@@ -632,7 +656,12 @@
+ 
+ EXPORT void *AirPlayCopyServerInfo(void *a, void *b, void *c, void *d) {
+     INIT();
+-    static fn4_t real; if (!real) real = (fn4_t)resolve("AirPlayCopyServerInfo");
++    static fn4_t real;
++    if (!real) {
++        plog("tp: info enter");
++        real = (fn4_t)resolve("AirPlayCopyServerInfo");
++        plog("tp: info resolved=%d", real != NULL);
++    }
+     if (shm_init_early) { shm_init_early = 0; shm_init(); }
+     void *info = real ? real(a, b, c, d) : NULL;
+     if (info && g_alt && cf_init() && is_dict(info)) {
+@@ -668,7 +697,12 @@
+ 
+ EXPORT int AirPlayReceiverSessionSetup(void *session, void *req, void **resp, void *d) {
+     INIT();
+-    static fn4_t real; if (!real) real = (fn4_t)resolve("AirPlayReceiverSessionSetup");
++    static fn4_t real;
++    if (!real) {
++        plog("tp: setup enter");
++        real = (fn4_t)resolve("AirPlayReceiverSessionSetup");
++        plog("tp: setup resolved=%d", real != NULL);
++    }
+     int want111 = 0; int64_t connID = 0; int isControl = 0;
+     if (g_log || g_alt) { cf_init(); plog("SessionSetup session=%p", session); plog_cf("  request", req, 4000); }
+     if (cf_ready > 0 && is_dict(req)) {
+@@ -721,7 +755,12 @@
+ typedef int (*fn_cfgetcstr_t)(const void *, char *, long, unsigned);
+ EXPORT int AirPlayReceiverSessionPlatformControl(void *session, uint32_t flags, void *command, void *qualifier, void *params, void **outParams) {
+     INIT();
+-    static fn6_t real; if (!real) real = (fn6_t)resolve("AirPlayReceiverSessionPlatformControl");
++    static fn6_t real;
++    if (!real) {
++        plog("tp: control enter");
++        real = (fn6_t)resolve("AirPlayReceiverSessionPlatformControl");
++        plog("tp: control resolved=%d", real != NULL);
++    }
+     static fn_cfgetcstr_t gcs; if (!gcs) gcs = (fn_cfgetcstr_t)dlsym(RTLD_DEFAULT, "CFStringGetCString");
+     char cmd[64] = "";
+     if (command && gcs) gcs(command, cmd, sizeof cmd, CFENC_UTF8);
+@@ -734,8 +773,14 @@
+         void *u = get_obj(params, "urls"), *first = NULL;
+         if (is_arr(u) && cf_arrcount(u) > 0) first = cf_arrget(u, 0);
+         if (!first) first = get_obj(params, "url");
+-        if (first && gcs && gcs(first, g_cluster_url, sizeof g_cluster_url, CFENC_UTF8)) plog("suggestUI: will showUI url=%s", g_cluster_url);
+-        else { g_cluster_url[0] = 0; plog("suggestUI: no url found"); }
++        char url[TP_URL_BYTES] = "";
++        if (first && gcs && gcs(first, url, TP_SUGGEST_BYTES, CFENC_UTF8)) {
++            tp_request_limit(url);
++            plog("suggestUI: will showUI url=%s", url);
++        } else { url[0] = 0; plog("suggestUI: no url found"); }
++        pthread_mutex_lock(&g_lk);
++        memcpy(g_cluster_url, url, sizeof url);
++        pthread_mutex_unlock(&g_lk);
+     }
+     return real ? real(session, flags, command, qualifier, params, outParams) : -6714;
+ }

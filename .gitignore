@@ -1,0 +1,17 @@
+private/
+build/
+*.apk
+*.dex
+*.class
+*.jar
+*.wav
+*.mp3
+__pycache__/
+.DS_Store
+*.zip
+*.log
+*.tpv
+*.tpr*
+*.so
+*.arm
+*.bin
