@@ -56,6 +56,9 @@ final class LiveFeed {
     synchronized boolean stationary(long now){
         return !closed && fresh(now,vehicleAt,1500) && car==0;
     }
+    synchronized boolean vehicleSilent(long now,long limit){
+        return !fresh(now,vehicleAt,limit);
+    }
     synchronized boolean parkedInP(){
         long now=System.currentTimeMillis();
         // P2869 CARVEHICLESTATES GEARTRANSMISSIONMODE_POSITION_P is 1.

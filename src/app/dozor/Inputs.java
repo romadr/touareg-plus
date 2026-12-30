@@ -4,6 +4,7 @@ import de.vw.mib.asl.internal.navigation.gateway.INavGateway;
 
 /** Independent clients. Failure of an optional service leaves the other inputs available. */
 final class Inputs {
+    private static final int SUBSCRIPTION_TIMEOUT=15000;
     // One resident owns this feed. Other readers never create or retain a
     // subscription, and must tolerate radar OFF and feed replacement.
     static volatile LiveFeed current;
@@ -11,7 +12,8 @@ final class Inputs {
     Inputs(){current=feed;}
     final LiveFeed.Fix out=new LiveFeed.Fix();
     private final PositionSample cache=new PositionSample();
-    private LiveFeed.Input car,nav;
+    private LiveFeed.Input car;
+    private NavInput nav;
     private long carRequested=-1,permissionAt=-1;
     private EppInput epp;
     private long retry,polled=-1,checked=-1,lastAt=-1;
@@ -29,8 +31,19 @@ final class Inputs {
             release(car);car=null;
             subscribeCar();
         }
-        if(now<retry && retry-now<=15000)return;
-        retry=now+15000;
+        if(now<retry && retry-now<=SUBSCRIPTION_TIMEOUT)return;
+        retry=now+SUBSCRIPTION_TIMEOUT;
+        // A service can keep its proxy alive across ignition sleep while
+        // dropping notifications. Renew only the quiet radar clients.
+        boolean carQuiet=car!=null && !LiveFeed.fresh(now,carRequested,999) &&
+            feed.vehicleSilent(now,SUBSCRIPTION_TIMEOUT);
+        boolean navQuiet=nav!=null && nav.silent(now,SUBSCRIPTION_TIMEOUT);
+        boolean eppQuiet=epp!=null && epp.silent(now,SUBSCRIPTION_TIMEOUT);
+        if(carQuiet){release(car);car=null;}
+        if(navQuiet){release(nav);nav=null;}
+        if(eppQuiet){release(epp);epp=null;}
+        if((carQuiet || navQuiet || eppQuiet) && Diagnostics.active())
+            Diagnostics.event("DZ1 radar_reconnect car="+carQuiet+" nav="+navQuiet+" epp="+eppQuiet);
         if(car==null)subscribeCar();
         if(nav==null)try{
             NavInput n=new NavInput(feed);nav=n;n.open();

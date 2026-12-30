@@ -20,6 +20,8 @@ public final class PhoneTurn {
         this.geometry=geometry;
         index=i;metres=distance;tile=key;caption=text;direction=action;
     }
+    public int clusterArrow(){return tile&0x3ffff;}
+    public static boolean straight(int type){return type==3 || type==5 || type==11;}
     private static String name(int t){
         switch(t){
             case 1:case 20:return "Налево";
@@ -206,7 +208,7 @@ public final class PhoneTurn {
                 now-inputAt<(reason.equals(lastInput)?10000:500))return;
         inputSession=session;lastInput=reason;inputAt=now;
         String s="DZ1 route_input="+reason+" bytes="+size+" ageMs="+(stamp>0?now-stamp:-1);
-        if(data!=null)s+=" seq="+value(data,"snapshot_seq")+" replaceErrno="+value(data,"replace_errno")+
+        if(data!=null)s+=" seq="+value(data,"snapshot_seq")+" openFailures="+value(data,"open_failures")+
             " requests="+value(data,"start_requests")+" result="+value(data,"start_result")+
             " updates="+value(data,"update_count")+" desc="+value(data,"description_count")+
             " state="+value(data,"route_state")+" support="+value(data,"source_supports_rg")+

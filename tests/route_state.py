@@ -1,4 +1,4 @@
-"""Exercise the real C11 decoder, route cache and atomic text publisher on a host.
+"""Exercise the real C11 decoder, route cache and text publisher on a host.
 Only complete recorded 5201/5202 messages can be supplied, as hex on stdin."""
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -15,15 +15,13 @@ def compile_test(tree):
 #include "pps_writer.h"
 #define log_msg(...)
 '''+state)
-    # Simulate the permissions of a different owner even when CI runs as root.
     (tree/'writer.c').write_text('''#include <stdio.h>
-#include <errno.h>
-int rename_error;
-static int test_rename(const char *src,const char *dst){
-    if(rename_error){errno=rename_error;return -1;}
-    return rename(src,dst);
+#include <unistd.h>
+int short_write;
+static ssize_t test_write(int fd, const void *buf, size_t count) {
+    return write(fd, buf, short_write && count ? count - 1 : count);
 }
-#define rename test_rename
+#define write test_write
 #include "pps_writer.c"
 ''')
     subprocess.run(['cc','-std=gnu99','-pthread','-I.', '-I',FRAME,'-I',ROUTE, ROOT/'tests/route_state.c',

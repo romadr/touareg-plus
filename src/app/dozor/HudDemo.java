@@ -2,15 +2,19 @@ package dozor;
 
 import vwcn.CameraHud;
 
-/** A finite parked preview. The resident thread owns the vehicle subscription.
- * No file, navigation session, sound, detector state or saved option is changed. */
+/** Finite visual previews with a shared parked-vehicle subscription. */
 final class HudDemo {
-    private static final int STEP=4200;
+    static final int RADAR=1,NAV=2,CLUSTER=3;
+    private static final int STEP=4200,SAMPLE=700;
     private static final int[] RADAR_METRES={600,500,300,150,70,30};
     private static final int[] TURN_METRES={270,220,150,90,50,20};
     private static final int[] KINDS={1,726,1,710,61,1,703};
     private static final int[] LIMITS={60,0,80,0,0,40,0};
     private static final int[] TURNS={1,23,50,30,22,3,4,12};
+    private static final int[] CLUSTER_SIGNS={0,4,3};
+    private static final int[] CLUSTER_METRES={1240,880,390,100,70};
+    private static final int[] CLUSTER_TURN_METRES={1860,1280,950,410,160};
+    private final ClusterRadar cluster;
     private volatile int wanted,failed;
     private volatile String message;
     private volatile int step=-1;
@@ -19,22 +23,29 @@ final class HudDemo {
     private long opened,started;
     private String geometry;
 
+    HudDemo(ClusterRadar cluster){this.cluster=cluster;}
+
     void press(int which){
-        if(which!=1 && which!=2)return;
+        if(which<RADAR || which>CLUSTER)return;
         if(which==wanted){stop();return;}
         if(!Resident.menuAllowed()){failed=which;message="Только в P";wanted=0;return;}
         failed=0;step=-1;wanted=which;
     }
     void stop(){wanted=failed=0;}
+    void stopHud(){if(wanted!=CLUSTER)stop();}
     String label(int which){
         if(wanted!=which)return failed==which?message:"Запустить";
         int i=step;
         return i<0?"Отмена":"Стоп · "+(i+1)+"/"+length(which);
     }
-    private static int length(int kind){return kind==1?KINDS.length:TURNS.length;}
+    private static int length(int kind){
+        if(kind==CLUSTER)return CLUSTER_SIGNS.length*2;
+        return kind==RADAR?KINDS.length:TURNS.length;
+    }
     private void release(){
+        if(mode==CLUSTER)cluster.endPreview();
         if(park!=null){
-            CameraHud.stopDemo(park);
+            if(mode!=CLUSTER)CameraHud.stopDemo(park);
             park.close();park=null;
         }
         step=-1;mode=0;geometry=null;
@@ -52,6 +63,8 @@ final class HudDemo {
             int requested=wanted;
             if(mode!=requested){
                 if(requested==0){release();return;}
+                if(mode==CLUSTER)cluster.endPreview();
+                else if(requested==CLUSTER && park!=null)CameraHud.stopDemo(park);
                 mode=requested;opened=now;started=-1;step=-1;
                 // Switching demonstrations needs no second subscription or window.
                 if(park==null){
@@ -74,14 +87,21 @@ final class HudDemo {
             long elapsed=now-started;
             if(elapsed<0 || elapsed>=length(mode)*STEP){finish(null);return;}
             int i=(int)elapsed/STEP;
-            int j=(int)elapsed%STEP/700;
-            boolean radar=mode==1;
+            int j=(int)elapsed%STEP/SAMPLE;
             if(i!=step){
-                geometry=radar?null:scenario(i);
+                geometry=mode==NAV?scenario(i):null;
                 step=i;
             }
             if(wanted!=mode){release();return;}
-            boolean shown=radar?
+            if(mode==CLUSTER){
+                int sign=CLUSTER_SIGNS[i/2];
+                if(j<CLUSTER_METRES.length)
+                    cluster.preview((1<<17)|(TURNS[i]<<11)|511,
+                        CLUSTER_TURN_METRES[j],HudSign.tile(KINDS[sign],LIMITS[sign]),CLUSTER_METRES[j],now);
+                else cluster.preview(0,0,0,0,now);
+                return;
+            }
+            boolean shown=mode==RADAR?
                 CameraHud.demo(park,RADAR_METRES[j],HudSign.tile(KINDS[i],LIMITS[i]),HudSign.title(KINDS[i]),null,0):
                 CameraHud.demo(park,TURN_METRES[j],0,null,geometry,(i%2==0)?RADAR_METRES[j]:0);
             if(!shown)finish("HUD занят");

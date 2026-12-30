@@ -19,7 +19,7 @@ import generated.de.vw.mib.nav.view.internal.Nom;
 public final class CameraPage extends Nom implements PanelView {
     private final CameraApp app;
     private final Runnable back;
-    private static final int RADAR=0,SOUND=1,TYPES=2,HOME=3,HUD=4;
+    private static final int RADAR=0,SOUND=1,TYPES=2,HOME=3,HUD=4,CLUSTER=5,MAPS=6;
     private int groupPage;
     private int section=HOME;
     private boolean laidOut;
@@ -28,13 +28,15 @@ public final class CameraPage extends Nom implements PanelView {
     // Master 16 (E-Car) may be absent. Keep the eight sound controls on
     // every skin.
     private static final int FIRST=11, OPTIONAL=16-FIRST, ROWS=9, WIDTH=1010;
-    private static final int UPDATE_DATA=-19, DIAG=-20, OPEN_RADAR=-12, START_STOP=-16, DEMO_RADAR=-17, DEMO_NAV=-18;
+    private static final int UPDATE_DATA=-19, DIAG=-20, OPEN_RADAR=-12, START_STOP=-16, DEMO_RADAR=-17, DEMO_NAV=-18, DEMO_CLUSTER=-21;
+    private static final int MAP_TP=-22,MAP_ALTERNATE=-23;
     private static final int[][] ACTIONS={
-        {0,-SOUND,2,5,-TYPES,UPDATE_DATA,CameraApp.TOGGLE_ADAPTIVE}, {1,CameraApp.TOGGLE_THEME,7,4,3,14,6,15},
+        {0,-SOUND,2,5,-TYPES,-MAPS,CameraApp.TOGGLE_ADAPTIVE,-CLUSTER}, {1,CameraApp.TOGGLE_THEME,7,4,3,14,6,15},
         {0,0,0,0,0,0,0,0}, {OPEN_RADAR,START_STOP,-HUD,DIAG},
-        {CameraApp.TOGGLE_GUIDANCE,CameraApp.TOGGLE_HUD,CameraApp.HUD_MODE,DEMO_RADAR,DEMO_NAV,CameraApp.TOGGLE_SPEECH}
+        {CameraApp.TOGGLE_GUIDANCE,CameraApp.TOGGLE_HUD,CameraApp.HUD_MODE,DEMO_RADAR,DEMO_NAV,CameraApp.TOGGLE_SPEECH},
+        {CameraApp.CLUSTER_RADAR_MODE,DEMO_CLUSTER}, {MAP_TP,MAP_ALTERNATE,UPDATE_DATA}
     };
-    private static final String[] TITLES={"Радар","Голос и сигналы","Типы предупреждений","Touareg+","Проекция HUD"};
+    private static final String[] TITLES={"Радар","Голос и сигналы","Типы предупреждений","Touareg+","Проекция HUD","Подсказки на приборке","Базы радара"};
     private final Hashtable details=new Hashtable();
     private WidgetModel list;
     private boolean detailError;
@@ -144,14 +146,18 @@ public final class CameraPage extends Nom implements PanelView {
             return new String[]{"Радар\t>","Start/Stop\t"+owner.startStopLabel(),"Проекция HUD\t>",
                 "Расширенная диагностика\t"+owner.diagnosticsLabel()};
         }
+        if(section==CLUSTER)return new String[]{"Показ подсказок\t"+app.clusterRadarLabel(),
+            "Тест на приборке\t"+owner.demoLabel(HudDemo.CLUSTER)};
+        if(section==MAPS)return new String[]{"Touareg+\t"+app.mapStatus(0),"Альт.\t"+app.mapStatus(1),
+            "Обновить Touareg+\t"+app.updateLabel()};
         Settings s=app.settings();
         String voice=CameraApp.voiceLabel(s.voice);
         if(section==RADAR){
             return new String[]{toggle("Предупреждения",s.enabled),"Голос и сигналы\tНастроить  >",
                 "Дальность\t"+s.distanceLabel(),
                 "Сигнал при превышении\t"+(s.beeper?"+"+s.margin+" км/ч":"Выкл."),
-                "Типы предупреждений\tВыбрать  >","Обновить базу\t"+app.updateLabel(),
-                toggle("Умная озвучка",app.adaptive())};
+                "Типы предупреждений\tВыбрать  >","Базы\t"+app.mapLabel()+"  >",
+                toggle("Умная озвучка",app.adaptive()),"Подсказки на приборке\t"+app.clusterRadarLabel()+"  >"};
         }
         return new String[]{"Голос\t"+voice,"Схема сигналов\t"+(s.accent?"Акцент":"Звонкий"),
             sample(s),"Громкость\t"+s.volume+" %",toggle("Называть расстояние",s.sayDistance),
@@ -248,7 +254,7 @@ public final class CameraPage extends Nom implements PanelView {
             if(slot<0){
                 stopSample();
                 if(section==HOME)back.run();
-                else if(section==SOUND || section==TYPES)navigate(RADAR);
+                else if(section==SOUND || section==TYPES || section==CLUSTER || section==MAPS)navigate(RADAR);
                 else navigate(HOME);
                 return;
             }
@@ -262,12 +268,13 @@ public final class CameraPage extends Nom implements PanelView {
                 return;
             }
             if(section==RADAR && action==-TYPES)groupPage=0;
-            if(action==DEMO_RADAR || action==DEMO_NAV){
-                owner.demoPress(action==DEMO_RADAR?1:2);
+            if(action==DEMO_RADAR || action==DEMO_NAV || action==DEMO_CLUSTER){
+                owner.demoPress(action==DEMO_RADAR?HudDemo.RADAR:action==DEMO_NAV?HudDemo.NAV:HudDemo.CLUSTER);
                 render();return;
             }
             if(action==DIAG){owner.toggleDiagnostics();render();return;}
             if(action==UPDATE_DATA){app.startUpdate();render();return;}
+            if(action==MAP_TP || action==MAP_ALTERNATE){app.chooseMap(action==MAP_TP?0:1);render();return;}
             if(action==START_STOP){
                 owner.cycleStartStop();
                 render();return;

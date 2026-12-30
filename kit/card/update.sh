@@ -45,6 +45,7 @@ if [ -e "$STATE/owner" ]; then
     check_unit || fail OTHER_UNIT
     [ ! -e "$STATE/pending" ] && [ ! -e "$STATE/changing-bits" ] || fail RECOVERY_REQUIRED
     if [ -e "$BASE" ] || [ -e "$STATE/installed" ]; then
+        status 'PRECHECK backups'
         intact "$BASE" && service_backup || fail BACKUP_INVALID
     fi
     if [ -f "$STATE/installed" ]; then
@@ -53,6 +54,8 @@ if [ -e "$STATE/owner" ]; then
         [ "$prev" -le "$VERSION" ] || fail NEWER_INSTALLED
         [ ! -L "$HOME_TP/pcm-v6" ] && [ ! -L "$HOME_TP/pcm-v6/danil_rus" ] || fail UNSAFE_LOCATION
         validbits "$BASE/5f" && [ -s "$STATE/live.$prev" ] || fail CURRENT_INVALID
+        status 'PRECHECK installed'
+        display verify
         check_live "$prev" && verifybits on &&
             [ "$(cat "$HOME_TP/CarPlay.checked")" = "TP1 Cm_0409 55adae9c 1664x752 8,4" ] || fail CURRENT_CHANGED
         [ "$prev" != "$VERSION" ] || finish ALREADY_INSTALLED same 0
@@ -63,6 +66,7 @@ if [ ! -d "$BASE" ]; then
       [ ! -e "$CL/disable" ] && [ ! -e "$CL/v23_mode" ] && [ ! -e "$MODS/TouaregPlus/Persist/install.sh" ] &&
       [ ! -e /mnt/app/eso/hmi/lsd/jars/VWClusterNav_v6.jar ] || fail UNKNOWN_INSTALLATION
 fi
+status CHECK_PACKAGE
 display package
 # Inventory and checksums are generated at packaging time.
 matches "$KIT/inventory" @INVENTORY@ || fail MEDIA_DAMAGED

@@ -78,8 +78,8 @@ for name,guide in ((INSTALL,'install'),(UPGRADE,'upgrade'),(RECOVERY,'recovery')
                 binary=contents[root+n]
                 assert binary==(OUT/n).read_bytes()
                 if n=='clusterd':
-                    assert b'hold58;rate10;st\0' in binary and b'unhold;33;vis1;rate10;st\0' in binary
-                    assert b'hold%s,33' not in binary and b'hold58,33' not in binary
+                    assert b'hold%s,33;rate10;st\0' in binary and b'unhold;33;vis1;rate10;st\0' in binary
+                    assert b'hold58;rate10;st' not in binary
                 for token in (b'.h264',b'.yuv',b'.mp4',b'.nv12',b'screen_read_window',b'screen_read_display',
                               b'cluster_from_shm',b'cluster_daemon.log',b'c11_yandex_diag',b'cl_probe.log',b'tp_map_top',b'/tmp/cl_center_status',b'/tmp/cl_status'):
                     assert token not in binary,(n,token)

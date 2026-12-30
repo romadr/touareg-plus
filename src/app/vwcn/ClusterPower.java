@@ -7,6 +7,7 @@ import de.vw.mib.graphics.display.DisplayManager;
 
 /** Display 4 only. C11 serializes these actions with the native-map handoff. */
 final class ClusterPower {
+    private static final String HOLD="hold58,33;";
     private static final File RX=new File("/tmp/tp_map_rx");
     private static volatile long mapStamp;
     private static final int RX_MAX_AGE=3500;
@@ -17,6 +18,7 @@ final class ClusterPower {
     private static long retry,report,loss;
     private static int last=-2,events;
     private static volatile int layer=-1;
+    private static volatile long dualLayerAt;
     private static volatile int rate=-1;
     private static boolean hidden,primary;
     private static volatile long rateAt,askedAt,replyAt;
@@ -26,13 +28,17 @@ final class ClusterPower {
 
     private static void log(String s){if(dozor.Diagnostics.active())Log.log("TP25 "+s);}
     static void result(int display,int[] ids){
-        if(display==4)layer=ids==null || ids.length==0?-1:ids[0];
+        if(display==4){
+            layer=ids==null || ids.length==0?-1:ids[0];
+            dualLayerAt=ids!=null && ids.length==2 && ids[0]==58 && ids[1]==33?
+                System.currentTimeMillis():0;
+        }
     }
     static void rate(int value){rate=value;rateAt=System.currentTimeMillis();}
     private static long age(long now,long then){return then>0 && now>=then?now-then:-1;}
     private static void request(int id,long now){
         wanted=id;askedAt=now;
-        if(dozor.Diagnostics.active())log("layout request="+id+" sinceLiveMs="+age(now,liveAt));
+        if(dozor.Diagnostics.active())log("layout request="+(id==58?"58,33":"33")+" sinceLiveMs="+age(now,liveAt));
     }
     // Called by the existing listener, including for rejected display requests.
     static void reply(int display,int[] ids,int rc,long now){
@@ -41,7 +47,8 @@ final class ClusterPower {
         if(rc==0){replied=actual;replyAt=now;}
         int target=wanted;
         long delay=age(now,askedAt);
-        boolean match=rc==0 && ids!=null && ids.length==1 && ids[0]==target;
+        boolean match=rc==0 && ids!=null &&
+            (ids.length==1 && ids[0]==target || target==58 && ids.length==2 && ids[0]==58 && ids[1]==33);
         log("layout reply="+actual+" rc="+rc+" wanted="+target+" match="+match+
             " afterRequestMs="+delay+" sinceLiveMs="+age(now,liveAt));
     }
@@ -123,6 +130,7 @@ final class ClusterPower {
         int next=readSession(now,true);
         diagnostics=dozor.Diagnostics.active();
         if(session!=next){
+            dualLayerAt=0;
             liveAt=next==1?now:0;
             if(dozor.Diagnostics.active())log("session="+next+" previous="+session+" hold="+(Rebind.hold!=null));
             session=next;report=0;
@@ -142,11 +150,22 @@ final class ClusterPower {
         if(request.equals(Rebind.applied))return "";
         boolean back=request.startsWith("unhold;33;");
         if(!back && (hidden || observer!=null && observer.value(now)==0) &&
-           session==1 && request.startsWith("hold58;") && recent(source,now,10000))
+           session==1 && request.startsWith(HOLD) && recent(source,now,10000))
             return ""; // defer the initial bind until visible or expired
         if(session!=0 && readSession(System.currentTimeMillis(),false)==session &&
-           (back?Rebind.hold!=null:session==1 && request.startsWith("hold58;") && recent(source,System.currentTimeMillis(),10000))){
-            if(diagnostics)log("layout queued="+(back?33:58)+" fileAgeMs="+age(now,source.lastModified()));
+           (back?Rebind.hold!=null:session==1 && request.startsWith(HOLD) && recent(source,System.currentTimeMillis(),10000))){
+            int[] held=Rebind.hold;
+            long acknowledged=age(now,dualLayerAt);
+            if(!back && !hidden && !primary && request.startsWith(HOLD+"rate10;st;#") &&
+                    held!=null && held.length==2 && held[0]==58 && held[1]==33 &&
+                    acknowledged>=0 && acknowledged<=3300){
+                // Classic repeats the boot layout after frames start. A
+                // recent exact acknowledgement already covers this retry.
+                Rebind.applied=request;
+                if(diagnostics)log("layout duplicate=58,33 afterAckMs="+acknowledged);
+                return "";
+            }
+            if(diagnostics)log("layout queued="+(back?"33":"58,33")+" fileAgeMs="+age(now,source.lastModified()));
             return request;
         }
         // Consume requests left on disk, including stale releases and the C11 "1" shortcut.
@@ -169,14 +188,15 @@ final class ClusterPower {
         }
         lease(HIDDEN,false);
         hidden=false;layer=-1;
+        dualLayerAt=0;
     }
     static String sequence(String seq){
-        // The controller requests only CarPlay. A paused stream only
-        // releases its layer, leaving visibility and refresh policy to VW.
-        if(seq.startsWith("hold58;")){
+        // Keep the VW map underneath CarPlay until the stream releases it.
+        if(seq.startsWith(HOLD)){
             request(58,System.currentTimeMillis());
             layer=-1;
-            if(hidden)return "hold58;st";
+            dualLayerAt=0;
+            if(hidden)return HOLD+"st";
         }
         if(seq.startsWith("unhold;33;")){
             request(33,System.currentTimeMillis());
@@ -226,6 +246,7 @@ final class ClusterPower {
             primary=vw;
             last=lvds;
             hidden=lvds==0;
+            if(hidden || primary)dualLayerAt=0;
             lease(HIDDEN,hidden);
             int[] ids=Rebind.hold;
             boolean holding=ids!=null && ids.length>0 && ids[0]==58;

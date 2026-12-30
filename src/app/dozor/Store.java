@@ -2,7 +2,7 @@ package dozor;
 
 import java.io.*;
 
-/** Open only a local Touareg+ export, ignoring obsolete provider preferences. */
+/** Select a bundled provider. Online updates belong to Touareg+ only. */
 final class Store {
     private final File folder,updates;
     private volatile CameraDB current = new CameraDB();
@@ -25,14 +25,19 @@ final class Store {
         String name=file.getName();
         return name.length()==28?name.substring(0,24)+"-r1.tpr":name;
     }
-    private static File[] maps(File dir){
+    private static boolean alternateName(String name){
+        return name.startsWith("hs-") && name.endsWith("-r2.tpr") && valid("tp-"+name.substring(3));
+    }
+    boolean hasAlternateMap(){return new File(folder,"ALT-MAP.READY").isFile();}
+    static boolean isAlternateMap(CameraDB db){return db.file()!=null && alternateName(db.file().getName());}
+    private static File[] maps(File dir,final boolean alternate){
         File[] files=dir.listFiles(new FilenameFilter(){
-            public boolean accept(File parent,String name){return valid(name);}
+            public boolean accept(File parent,String name){return alternate?alternateName(name):valid(name);}
         });
         return files==null?new File[0]:files;
     }
-    private File[] candidates(){
-        File[] base=maps(folder), fresh=maps(updates);
+    private File[] candidates(boolean alternate){
+        File[] base=maps(folder,alternate), fresh=alternate?new File[0]:maps(updates,false);
         File[] list=new File[base.length+fresh.length];
         System.arraycopy(base,0,list,0,base.length);
         System.arraycopy(fresh,0,list,base.length,fresh.length);
@@ -45,34 +50,47 @@ final class Store {
     }
     private CameraDB read(File f,CameraDB.Load load,boolean startup) throws IOException {
         boolean downloaded=f.getParentFile().equals(updates);
-        if(downloaded && !new File(f+".idx").isFile())return null;
+        if((downloaded || alternateName(f.getName())) && !new File(f+".idx").isFile())return null;
         CameraDB candidate=new CameraDB(f,load,startup);
-        if((downloaded || !startup) && !candidate.indexed)return null;
+        if((downloaded || !startup || alternateName(f.getName())) && !candidate.indexed)return null;
         String name=f.getName();
         return name.substring(3,11).equals(String.valueOf(candidate.date)) &&
                name.substring(16,24).equals(String.valueOf(candidate.build)) ? candidate : null;
     }
     CameraDB open(CameraDB.Load load) throws IOException {
-        CameraDB db=find(load,null);
+        return open(load,false,false);
+    }
+    CameraDB open(CameraDB.Load load,boolean alternate,boolean verify) throws IOException {
+        CameraDB db=find(load,null,alternate,verify);
         if(db==null)throw new IOException("Database unavailable");
         return db;
     }
     // With a minimum release only a fully checked, indexed release may skip download.
     CameraDB find(CameraDB.Load load,String minimum) throws IOException {
+        return find(load,minimum,false,minimum!=null);
+    }
+    private CameraDB find(CameraDB.Load load,String minimum,boolean alternate,boolean verify) throws IOException {
         load.check();
-        File[] list=candidates();
+        File[] list=candidates(alternate);
         for(int i=list.length-1;i>=0;i--){
             load.check();
             String name=list[i].getName();
             if(minimum!=null && (!CameraDB.updateName(name) || name.compareTo(minimum)<0))continue;
             try {
-                CameraDB db=read(list[i],load,minimum==null);
+                CameraDB db=read(list[i],load,!verify);
                 if(db!=null)return db;
             }catch(InterruptedIOException stopped){throw stopped;}
             catch(DataUpdate.Cancelled stopped){throw stopped;}
             catch(IOException damaged){if(Diagnostics.active())Resident.report("maps=invalid");}
         }
         return null;
+    }
+    CameraDB history(CameraDB.Load load,boolean verify) throws IOException {
+        File file=new File(folder,"alt-map-history.tpr");
+        if(!file.isFile())return null;
+        CameraDB db=new CameraDB(file,load,!verify);
+        if(!db.indexed)throw new IOException("Alternate map history index");
+        return db;
     }
     static boolean owned(String name){
         return valid(name) && CameraDB.updateName(name) && name.substring(3,11).equals(name.substring(16,24));

@@ -11,10 +11,11 @@ import generated.de.vw.mib.nav.view.internal.Nom;
 public final class HomeTest extends PlusTest {
     final DetailFixture[] labels=new DetailFixture[8],values=new DetailFixture[8],checks=new DetailFixture[8];
     int requests;
+    private Resident resident;
     void buildPage() throws Exception {
-        Resident r=new Resident(Resident.HOME,new TripLog());
-        r.app=new CameraApp(Resident.HOME,r);
-        page=new CameraPage(r,()->{throw new AssertionError();});
+        resident=new Resident(Resident.HOME,new TripLog());
+        resident.app=new CameraApp(Resident.HOME,resident);
+        page=new CameraPage(resident,()->{throw new AssertionError();});
         title=new Button("Title");back=new Button("Button_Close");
         CloneData root=new CloneData();
         root.widgets=new WidgetModel[]{new ListRow("WidgetList").widget,null,null,title.widget,back.widget};
@@ -80,12 +81,47 @@ public final class HomeTest extends PlusTest {
         }
         for(int i=0;i<100;i++)page.render();
         rows[0].press();
-        assert labels[5].text.equals("Обновить базу") && values[5].text.equals("SD / Интернет");
+        assert labels[5].text.equals("Базы") && values[5].text.equals("Touareg+  >");
+        rows[5].press();
+        assert title.text.equals("Базы радара") && labels[1].text.equals("Альт.");
+        assert labels[2].text.equals("Обновить Touareg+") && values[2].text.equals("SD / Интернет");
+        if(new Store(Resident.HOME).hasAlternateMap()){
+            rows[1].press();
+            awaitMap("Альт.");
+            CameraApp saved=new CameraApp(Resident.HOME,resident);
+            assert saved.mapLabel().equals("Альт.");
+            saved.close();
+            rows[0].press();
+            awaitMap("Touareg+");
+        }
+        back();
         assert labels[6].text.equals("Умная озвучка") && checks[6].visible;
         Object quiet=checks[6].image;
         rows[6].press();assert checks[6].image!=quiet;
         rows[6].press();assert checks[6].image==quiet;
+        assert labels[7].text.equals("Подсказки на приборке") && values[7].text.equals("Выкл.  >") && !checks[7].visible;
         assert values[1].x==618 && values[1].width==362 && values[2].width==362;
+        rows[7].press();
+        assert title.text.equals("Подсказки на приборке") && labels[0].text.equals("Показ подсказок");
+        assert labels[1].text.equals("Тест на приборке") && values[1].text.equals("Запустить");
+        for(String mode:new String[]{"Вкл.","Выкл."}){
+            rows[0].press();
+            assert values[0].text.equals(mode) && checks[0].visible;
+            CameraApp saved=new CameraApp(Resident.HOME,resident);
+            assert saved.clusterRadarLabel().equals(mode);
+            saved.close();
+        }
+        var oldChoice=java.nio.file.Path.of("internal/app/touareg-radar/cluster-radar-mode");
+        java.nio.file.Files.writeString(oldChoice,"2");
+        CameraApp migrated=new CameraApp(Resident.HOME,resident);
+        assert migrated.clusterRadarEnabled();
+        migrated.close();
+        java.nio.file.Files.writeString(oldChoice,"0");
+        rows[1].press();assert values[1].text.equals("Отмена");
+        back();assert title.text.startsWith("Радар") && resident.demoLabel(HudDemo.CLUSTER).equals("Отмена");
+        rows[7].press();rows[1].press();assert values[1].text.equals("Запустить");
+        back();
+        clusterPublication();
         back();home(initial);
         rows[2].press();assert title.text.equals("Проекция HUD");
         back();home(initial);
@@ -107,6 +143,41 @@ public final class HomeTest extends PlusTest {
         page.detach();
         assert reads==0 && requests==0 && commands==0 && signal==null && vehicle==null;
         System.out.println("PASS four root rows, automatic Car-Net filter, diagnostics, data update, Start/Stop, Radar and HUD back paths, 100 renders without vehicle queries");
+    }
+    private void awaitMap(String name)throws Exception{
+        int source=name.equals("Альт.")?1:0;
+        for(int i=0;i<500 && !resident.app.mapStatus(source).equals("Используется");i++)Thread.sleep(10);
+        assert resident.app.mapLabel().equals(name) && resident.app.mapStatus(source).equals("Используется"):
+            resident.app.mapStatus(source);
+    }
+
+    private static void clusterPublication()throws Exception{
+        java.nio.file.Path file=java.nio.file.Files.createTempFile("radar",".test");
+        try {
+            java.nio.file.Files.delete(file);
+            ClusterRadar output=new ClusterRadar(file.toFile());
+            int arrow=(1<<17)|(2<<11)|511;
+            output.flush(10000,0,0);
+            assert !java.nio.file.Files.exists(file);
+            output.offer(60,324,10000);
+            output.flush(10000,arrow,1240);
+            assert java.nio.file.Files.readString(file).equals(arrow+" 61 320 10000 1240\n");
+            output.flush(10100,arrow,985);
+            assert java.nio.file.Files.readString(file).equals(arrow+" 61 320 10000 1240\n");
+            output.flush(10250,arrow,985);
+            assert java.nio.file.Files.readString(file).equals(arrow+" 61 320 10250 985\n");
+            output.offer(60,301,10700);
+            output.flush(11050,0,0);
+            assert java.nio.file.Files.readString(file).equals("0 61 300 11050 0\n");
+            output.flush(12901,arrow,0);
+            assert java.nio.file.Files.readString(file).equals(arrow+" 0 0 12901 0\n");
+            output.offer(0,9,13000);
+            output.flush(13151,0,0);
+            assert java.nio.file.Files.readString(file).equals("0 1 10 13151 0\n");
+            output.offer(0,0,13152);
+            output.flush(13152,0,0);
+            assert !java.nio.file.Files.exists(file);
+        }finally{java.nio.file.Files.deleteIfExists(file);}
     }
     public static void main(String[] args)throws Exception{new HomeTest().run();}
 }

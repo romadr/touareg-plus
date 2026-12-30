@@ -12,6 +12,8 @@ import org.dsi.ifc.komoview.*;
 /** One owner for live HUD text, distance and the optional window. */
 public final class CameraHud implements Runnable {
     private static final int FULL_RATE=10;
+    private static final int MAX_TURN_METRES=1000;
+    private static final int PICTURE_RETRY_MS=5000, PICTURE_RETRY_MAX_MS=30000;
     private static int sequence=64000;
     private static CameraHud current;
     // Queried by the CarPlay service on a different thread. Never take the
@@ -101,7 +103,7 @@ public final class CameraHud implements Runnable {
     }
     private boolean releaseLayout() {
         if(!overlay)return true;
-        if(shown==1 && unchanged(display.active())) {
+        if(!conflict && shown>=0 && unchanged(display.active())) {
             overlay=false;
             return true;
         }
@@ -202,7 +204,7 @@ public final class CameraHud implements Runnable {
     }
     public static synchronized void clearLive(){
         PhoneTurn.reset();retryPhase=0;
-        voiceTurn=null;radar=turn=null;preview=null;
+        voiceTurn=clusterTurn=null;radar=turn=null;preview=null;
         select(false);
         QnxHud.releaseCache();
     }
@@ -215,18 +217,30 @@ public final class CameraHud implements Runnable {
             new Reading(id,metres,tile,caption,null,"");
         select();
     }
-    private static PhoneTurn voiceTurn;
+    private static PhoneTurn voiceTurn,clusterTurn;
+    private static long clusterTurnAt;
+    public static synchronized PhoneTurn clusterTurn(long now){
+        return clusterTurn!=null && clusterTurn.type!=0 &&
+            now>=clusterTurnAt && now-clusterTurnAt<=PhoneTurn.MAX_AGE ? clusterTurn:null;
+    }
     public static synchronized PhoneTurn voiceTurn(){return voiceTurn;}
     public static synchronized long voiceStamp(){return PhoneTurn.changingSince>=0?0:PhoneTurn.gap?-1:PhoneTurn.lastStamp;}
     public static int phone(boolean enabled){return phone(enabled,false);}
-    public static synchronized int phone(boolean enabled,boolean speech){
+    public static int phone(boolean enabled,boolean speech){return phone(enabled,speech,false);}
+    public static synchronized int phone(boolean enabled,boolean speech,boolean cluster){
         PhoneTurn p=null;
         long now=System.currentTimeMillis();
-        if(enabled || speech)try{p=PhoneTurn.read(now);}catch(Throwable unavailable){
+        if(enabled || speech || cluster)try{p=PhoneTurn.read(now);}catch(Throwable unavailable){
             PhoneTurn.reset();
             PhoneTurn.failed(now,unavailable);
         }
         else PhoneTurn.reset();
+        boolean visibleTurn=p!=null && p.metres<=MAX_TURN_METRES && !PhoneTurn.straight(p.type);
+        if(!cluster)clusterTurn=null;
+        else if(!PhoneTurn.gap){
+            clusterTurn=visibleTurn?p:null;
+            clusterTurnAt=PhoneTurn.lastStamp;
+        }
         voiceTurn=speech && p!=null && p.type!=0?p:null;
         if(!enabled){if(turn!=null){turn=null;select(false);}return PhoneTurn.gap?55:350;}
         if(PhoneTurn.gap){
@@ -243,7 +257,9 @@ public final class CameraHud implements Runnable {
         retryPhase=0;
         if(p!=null)received++;
         else if(turn!=null)stops++;
-        turn=p==null?null:new Reading(p.index,p.metres,p.type==0?-1:p.tile,p.caption,p.direction,p.geometry,null,PhoneTurn.lastStamp);
+        turn=!visibleTurn?null:
+            new Reading(p.index,p.metres,p.type==0?-1:PhoneTurn.straight(p.next)?p.clusterArrow():p.tile,
+                p.caption,p.direction,p.geometry,null,PhoneTurn.lastStamp);
         select();
         return 350;
     }
@@ -448,13 +464,33 @@ public final class CameraHud implements Runnable {
     private boolean graphicsAllowed(){
         return !finished && reading.tile>=0 && liveAllowed();
     }
-    private void render() throws Exception {
+    private boolean streamPicture() throws Exception {
+        Frame prior=null;
+        int ticks=0;
+        while(graphicsAllowed()){
+            Frame m=reading;
+            if(m.tile<0)break;
+            if(!gfx.full() || !isOurLayout(display.active()))return false;
+            if(prior==null || !prior.samePicture(m) || ++ticks%2==0){
+                if(!sign.frame(sent,m.tile,m.right,m.geometry))return false;
+                if(dozor.Diagnostics.active() && prior!=null && !prior.samePicture(m))
+                    log("change id="+tag+" owner="+owner(m)+" ackMs="+(System.currentTimeMillis()-m.at));
+                sent++;
+            }
+            prior=m;
+            Thread.sleep(100);
+        }
+        return true;
+    }
+    private void render() throws InterruptedException {
+        int retry=PICTURE_RETRY_MS;
         while(!finished && liveAllowed()){
             if(reading.tile<0 || reading.blank()){Thread.sleep(60);continue;}
             long start=System.currentTimeMillis();
             display=new CameraDisplay(this);
             shown=back=-1;sent=0;
             gfx=new dozor.HudWatch();
+            boolean lost=false;
             try{
                 gfx.open();
                 boolean picture=attachSign();
@@ -463,23 +499,29 @@ public final class CameraHud implements Runnable {
                     log("live id="+tag+" tile="+reading.tile+" picture="+picture+" owner="+owner(reading)+
                         " setupMs="+(now-start)+" sessionMs="+(now-requested)+" rate="+display.rate()+" shown="+shown);
                 }
-                if(!picture && graphicsAllowed()){textOnly=true;return;}
-                Frame prior=null;
-                int ticks=0;
-                while(picture && graphicsAllowed()){
-                    Frame m=reading;
-                    if(m.tile<0)break;
-                    if(!gfx.full() || !isOurLayout(display.active())){textOnly=true;return;}
-                    if(prior==null || !prior.samePicture(m) || ++ticks%2==0){
-                        if(!sign.frame(sent,m.tile,m.right,m.geometry)){textOnly=true;return;}
-                        if(dozor.Diagnostics.active() && prior!=null && !prior.samePicture(m))
-                            log("change id="+tag+" owner="+owner(m)+" ackMs="+(System.currentTimeMillis()-m.at));
-                        sent++;
-                    }
-                    prior=m;
-                    Thread.sleep(100);
+                if(picture){
+                    textOnly=false;
+                    lost=!streamPicture();
+                    if(sent>=50)retry=PICTURE_RETRY_MS;
+                }else lost=graphicsAllowed();
+            }catch(InterruptedException stopped){throw stopped;}
+            catch(Exception failure){
+                lost=true;
+                log("picture_error id="+tag+" type="+failure.getClass().getName());
+            }finally{
+                if(lost)textOnly=true;
+                detachSign();
+            }
+            if(lost){
+                if(reading.guard!=null || finished || cancelled || conflict)return;
+                log("picture_retry id="+tag+" delayMs="+retry);
+                // Stay with the live text session. A cancelled owner exits
+                // promptly without polling display services during backoff.
+                for(int waited=0;waited<retry && !finished && !cancelled && !conflict;waited+=200){
+                    Thread.sleep(200);
                 }
-            }finally{detachSign();}
+                retry=Math.min(PICTURE_RETRY_MAX_MS,retry*2);
+            }
         }
     }
     private Thread startGraphics(){

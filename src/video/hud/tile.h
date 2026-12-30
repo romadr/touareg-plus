@@ -1,34 +1,13 @@
 /* P2869 Screen stores 0xAARRGGBB as B,G,R,A on little-endian ARM. */
 #include <stdint.h>
 #include <string.h>
-enum { W=480, H=240, LINE=W*4, ARROW_W=156, ARROW_H=82, TOP=6, SIZE=ARROW_H-TOP };
-typedef struct { unsigned char *p; int stride; } Surface;
 #include "radar.h"
+enum { W=480, H=240, LINE=W*4, TOP=6, SIZE=ARROW_H-TOP };
 static const int g_nav_w=ARROW_W, g_nav_h=ARROW_H;
 static uint32_t g_nav_px[ARROW_W*ARROW_H];
 #include "navbox.h"
 
-/* Rounded strokes on an 8 x 12 grid. 255 terminates a short path. */
-static void digit(int x,int y,int n,int small){
-    static const uint8_t glyph[10][32]={
-        {3,0,5,0,7,1,8,3,8,9,7,11,5,12,3,12,1,11,0,9,0,3,1,1,3,0,255},
-        {1,3,5,0,5,12,255},
-        {0,3,1,1,3,0,5,0,7,1,8,3,7,5,0,12,8,12,255},
-        {0,1,2,0,5,0,7,1,8,3,7,5,5,6,3,6,5,6,7,7,8,9,7,11,5,12,2,12,0,11,255},
-        {6,12,6,0,0,8,8,8,255},
-        {8,0,1,0,0,6,3,5,5,5,7,6,8,8,8,9,7,11,5,12,2,12,0,11,255},
-        {7,0,4,0,2,1,0,4,0,9,1,11,3,12,5,12,7,11,8,9,7,6,5,5,3,5,0,7,255},
-        {0,0,8,0,2,12,255},
-        {3,6,1,4,1,2,3,0,5,0,7,2,7,4,5,6,3,6,0,8,0,10,2,12,6,12,8,10,8,8,5,6},
-        {1,12,4,12,6,11,8,8,8,3,7,1,5,0,3,0,1,1,0,3,1,6,3,7,5,7,8,5,255}
-    };
-    nav_shape_t sh;sh.n=0;
-    const uint8_t *p=glyph[n];
-    float step=small?1.25f:2.f, pad=small?2.f:3.f;
-    for(int i=2;i<32 && p[i]!=255;i+=2)
-        nav_sh_cap(&sh,1,pad+step*p[i-2],pad+step*p[i-1],pad+step*p[i],pad+step*p[i+1],step*1.04f);
-    nav_sh_render(&sh,x,y,small?14:22,small?19:30,0,0,0,0,255,255,255,255);
-}
+#include "digit.h"
 
 /* Geometry words: arm count, signed angles biased by 180, lane count,
  * then position, status, preferred direction, count and directions per lane. */

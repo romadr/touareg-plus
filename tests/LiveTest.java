@@ -21,7 +21,7 @@ import org.dsi.ifc.global.*;
 import vwcn.*;
 
 public class LiveTest extends ScrollTest {
-    volatile boolean demo, failImage;
+    volatile boolean demo, failImage, failSink;
     volatile DSIKOMOGfxStreamSinkListener radarSink;
     volatile int pictures, distance, empty, uploads;
     volatile Throwable failure;
@@ -55,7 +55,7 @@ public class LiveTest extends ScrollTest {
                     if(add){
                         radarSink.updateGfxState(1,1);
                         radarSink.updateRequestSync(0,1);
-                        radarSink.updateDataRate(2,1);
+                        radarSink.updateDataRate(failSink?1:2,1);
                     }
                 }else if(obj instanceof DSIPositionInformation){
                     assert Arrays.equals((int[])args[0],new int[]{1});
@@ -168,6 +168,11 @@ public class LiveTest extends ScrollTest {
         high.speed.value=0;vehicle.updateDynamicVehicleInfoHighFrequent(high,1);
         long fresh=System.currentTimeMillis();in.feed.polled(in.out,fresh,0);
         assert in.out.forwardGear && in.out.vehicleSpeed && in.out.speed==0;
+        var oldNav=nav;
+        in.refresh(fresh+16000);
+        var next=EsoPosProviderFullProxy.last;
+        assert next!=c && next.proxy.alive && !c.proxy.alive && nav!=oldNav && vehicle!=reread;
+        assert !in.feed.stationary(fresh+16000);
         in.close();
         assert Agent.instance.listener==null && !c.proxy.alive && nav==null && vehicle==null;
         Gps g=new Gps();
@@ -451,7 +456,8 @@ public class LiveTest extends ScrollTest {
         until(()->Log.lines.stream().filter(s->s.contains("ready storage=")).count()>=3);
         assert Dash.count==1 && registrations==1 && items.size()==1;
         press(1);until(()->page!=null && page.attached());
-        assert rows[2].text.contains("Дальность") && !lastCell.visible && !optionalCell.visible;
+        assert rows[2].text.contains("Дальность") && lastCell.visible && !optionalCell.visible;
+        assert rows[7].text.contains("Подсказки на приборке");
         assert rows[4].text.contains("Типы предупреждений") && title.text.startsWith("Радар");
         assert label.text.equals("Сигнал при превышении") && detail.visible;
         System.out.println("PASS compact Radar page, native value and single projection menu");

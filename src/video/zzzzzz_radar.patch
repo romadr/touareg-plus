@@ -1,0 +1,48 @@
+--- a/classic/cluster.c
++++ b/classic/cluster.c
+@@ -1707,6 +1707,15 @@
+     return NULL;
+ }
+ 
++#ifdef USE_DASH
++#include "cluster_radar.h"
++
++static int overlays_changed(uint64_t now){
++    int changed=radar_tick(now);
++    return dash_tick() || changed;
++}
++#endif
++
+ static void cl_post_buf(screen_buffer_t dst, int pidx, int is_real_frame) {
+     if (!dst || !g_dec.post_win) return;
+     int dd[4] = { 0, 0, g_post_w ? g_post_w : g_dec.width, g_post_h ? g_post_h : g_dec.height };
+@@ -1722,13 +1731,19 @@
+     uint64_t now_ms    = now_us() / 1000ULL;
+     g_last_post_ms     = now_ms;
+     tp_success(now_ms, is_real_frame);
++#ifdef USE_DASH
++    radar.posted=radar.composited;
++#endif
+     if (is_real_frame) g_last_real_post_ms = now_ms;
+ }
+ 
+ 
+ /* Private original dash layout/settings, with an explicitly owned target. */
+ static void dash_overlay_buf(screen_buffer_t dst) {
+-    if (!g_dash_have || !dst) return;
++    if (!dst) return;
++    if (g_render_stage == STAGE_RENDERING)
++        radar_overlay(g_dec.scr_ctx,dst,g_post_w,g_post_h,now_us()/1000ULL);
++    if (!g_dash_have) return;
+     for (int b=0;b<2;b++) {
+         if (!g_dash_pix[b]) continue;
+         int a[]={SCREEN_BLIT_SOURCE_X,0,SCREEN_BLIT_SOURCE_Y,0,
+@@ -1763,7 +1778,7 @@
+     if (g_dec.scr_ready && g_render_stage == STAGE_RENDERING && g_last_posted_pidx >= 0 &&
+         g_have_clean_didx && g_last_clean_didx >= 0 &&
+         (now_us() / 1000ULL) - g_last_post_ms >= idle_iv &&
+-        dash_tick()) {
++        overlays_changed(now_us()/1000ULL)) {
+         int pidx = -1;
+         screen_buffer_t dst = cl_pick_render_buf(&pidx);
+         if (tp_copy(dst, g_last_clean_didx, g_last_blit_attribs)) {

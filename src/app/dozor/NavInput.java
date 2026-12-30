@@ -9,6 +9,7 @@ final class NavInput implements InvocationHandler,LiveFeed.Input {
     private final int[] attrs={1};
     private DSIBase service;
     private volatile DSIListener listener;
+    private volatile long lastPosition=System.currentTimeMillis();
     NavInput(LiveFeed target){feed=target;}
     void open() throws Exception {
         String name="de.vw.mib.dsi.nav.DSIPositionInformation";
@@ -25,6 +26,7 @@ final class NavInput implements InvocationHandler,LiveFeed.Input {
         if(name.equals("toString"))return "DozorNavigation";
         if(proxy!=listener || !name.equals("updateSoPosPosition"))return null;
         long now=System.currentTimeMillis();
+        lastPosition=now;
         try {
             PosPosition p=(PosPosition)args[0];
             if(p!=null && ((Integer)args[1]).intValue()==1){
@@ -36,6 +38,7 @@ final class NavInput implements InvocationHandler,LiveFeed.Input {
         feed.navigation(now,Gps.UNAVAILABLE,0,0,0,Double.NaN,65535);
         return null;
     }
+    boolean silent(long now,long limit){return !LiveFeed.fresh(now,lastPosition,limit);}
     public void close(){
         DSIListener l=listener;listener=null;
         if(service!=null && l!=null)try{service.clearNotification(attrs,l);}catch(Throwable ignored){}

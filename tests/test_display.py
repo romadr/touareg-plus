@@ -68,7 +68,16 @@ int main(void){
     subprocess.run(['cc','-std=c99',src,'-o',folder/'check'],check=True)
     subprocess.run([folder/'check'],check=True)
     print('PASS C11 1920x704 to 1920x639, all 66 crop offsets, unit scale, negative control, QNX window and buffer')
+
+def radar():
+    with TemporaryDirectory() as work:
+        binary=Path(work)/'radar'
+        subprocess.run(['cc','-std=c99','-Wall','-Wextra','-Werror','-Wno-unused-function',
+                        '-I',root/'src/video',root/'tests/cluster_radar.c','-o',binary],check=True)
+        subprocess.run([binary],cwd=work,check=True)
+
 if __name__=='__main__':
     main_display()
+    radar()
     if '--release' in sys.argv:
         with TemporaryDirectory() as folder:cluster(Path(folder))

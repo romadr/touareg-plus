@@ -44,8 +44,13 @@ public final class SkinTest extends PlusTest {
             r.app.select(8);
             assert settings.equals(r.app.settings().toString());
             rows[0].press();view.render();
-            assert title.text.startsWith("Радар") && labels[0].text.contains("Предупреждения") && !rows[7].visible;
-            rows[7].press();assert title.text.startsWith("Радар");
+            assert title.text.startsWith("Радар") && labels[0].text.contains("Предупреждения") && rows[7].visible;
+            assert labels[7].text.startsWith("Подсказки на приборке") && labels[7].text.contains("Выкл.");
+            rows[7].press();assert title.text.equals("Подсказки на приборке");
+            assert labels[0].text.startsWith("Показ подсказок") && labels[1].text.startsWith("Тест на приборке");
+            rows[1].press();assert r.demoLabel(HudDemo.CLUSTER).equals("Отмена");
+            rows[1].press();assert r.demoLabel(HudDemo.CLUSTER).equals("Запустить");
+            back();assert title.text.startsWith("Радар");
             rows[4].press();assert title.text.equals("Типы предупреждений");
             assert labels[0].text.startsWith("Камеры и участки") && labels[1].text.startsWith("Камеры на светофорах");
             assert labels[2].text.startsWith("Ограничения скорости") && labels[3].text.startsWith("Населённые пункты");
@@ -106,11 +111,14 @@ public final class SkinTest extends PlusTest {
             rows[0].press();view.render();
             assert labels[2].text.startsWith("Дальность") && labels[3].text.startsWith("Сигнал при превышении");
             assert labels[4].text.contains("Типы предупреждений");
-            assert labels[5].text.startsWith("Обновить базу") && rows[5].visible;
+            assert labels[5].text.startsWith("Базы") && rows[5].visible;
+            rows[5].press();view.render();
+            assert title.text.equals("Базы радара") && labels[1].text.startsWith("Альт.");
+            back();
             assert rows[6].visible && labels[6].text.startsWith("Умная озвучка");
             rows[6].press();assert r.app.adaptive();
             rows[6].press();assert !r.app.adaptive();
-            assert !rows[7].visible;rows[7].press();
+            assert rows[7].visible && labels[7].text.startsWith("Подсказки на приборке");
             assert title.text.startsWith("Радар") && r.app.settings().hud==signs;
             rows[1].press();view.render();
             assert labels[0].text.contains("Светлана") && labels[1].text.contains("Звонкий");
@@ -129,12 +137,12 @@ public final class SkinTest extends PlusTest {
         for(String line:vwcn.Log.lines)assert !line.contains("IllegalAccess") && !line.contains("section_error"):line;
         view.render();
         assert title.text.startsWith("Радар") && r.app.database().count>0;
-        assert labels[2].text.startsWith("Дальность") && rows[5].visible && labels[5].text.startsWith("Обновить базу");
+        assert labels[2].text.startsWith("Дальность") && rows[5].visible && labels[5].text.startsWith("Базы");
         back();rows[2].press();view.render();back();
         assert title.text.equals("Touareg+") && labels[1].text.contains("Start/Stop");
         view.detach();assert !view.attached();
         r.app.close();
-        System.out.println("PASS run 43 separate skin loader, early Radar, root Start/Stop, seven Radar and six HUD controls with independent switches");
+        System.out.println("PASS run 43 separate skin loader, early Radar, root Start/Stop, eight Radar and six HUD controls with independent switches");
     }
     public static void main(String[] args)throws Exception{new SkinTest().run();}
 }

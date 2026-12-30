@@ -4,7 +4,7 @@ import java.io.*;
 
 /** Shared state for the native menu, local map reader and positioning input. */
 public final class CameraApp {
-    static final int TOGGLE_HUD=24, TOGGLE_THEME=25, TOGGLE_GUIDANCE=26, TOGGLE_SPEECH=27, TOGGLE_ADAPTIVE=28, HUD_MODE=29;
+    static final int TOGGLE_HUD=24, TOGGLE_THEME=25, TOGGLE_GUIDANCE=26, TOGGLE_SPEECH=27, TOGGLE_ADAPTIVE=28, HUD_MODE=29, CLUSTER_RADAR_MODE=30;
     public static final int HUD_ALTERNATE=0, HUD_ADAPTIVE=1, HUD_SPLIT=2;
     private static final String[] HUD_LABELS={"Поочерёдно","Адаптивный","Всегда пополам"};
     public interface Output extends Cadence.Player {
@@ -34,42 +34,60 @@ public final class CameraApp {
         // HUD and audio may throw. Keep the old DB and files live until all
         // callbacks and allocation have succeeded, then commit with no callbacks.
         Detector replacement=null;
-        if(session!=null){
+        boolean useUpdate=session!=null && (!alternatePreferred || db.count>0 && !Store.isAlternateMap(db));
+        if(useUpdate){
             replacement=new Detector(next);
             clearTrack();
         }
         DataUpdate.promote(next,updates,guard);
-        if(session!=null){
+        if(useUpdate){
             store.publish(next);
             bind(next,replacement);
         }
     }
     private volatile boolean closed;
-    private final File file,hudChoice,speechChoice,adaptiveChoice,modeChoice;
+    private final File file,hudChoice,speechChoice,adaptiveChoice,modeChoice,clusterChoice,mapChoice;
+    private final RadarHistory history=new RadarHistory();
+    private final boolean alternateAvailable;
+    private boolean alternatePreferred;
+    private int checkingMap=-1,failedMap=-1;
     private volatile int hudMode;
+    private volatile boolean clusterRadarEnabled;
     public int hudMode(){return hudMode;}
     public String hudModeLabel(){return HUD_LABELS[hudMode];}
-    private static int readMode(File file)throws IOException{
+    boolean clusterRadarEnabled(){return clusterRadarEnabled;}
+    public String clusterRadarLabel(){return clusterRadarEnabled?"Вкл.":"Выкл.";}
+    private static int readMode(File file,int count)throws IOException{
         FileInputStream in=new FileInputStream(file);
         try{
             int value=in.read()-'0';
-            if(value<0 || value>=HUD_LABELS.length || in.read()!=-1)throw new IOException("HUD mode");
+            if(value<0 || value>=count || in.read()!=-1)throw new IOException("display mode");
             return value;
         }finally{in.close();}
     }
-    private void cycleMode(){
-        int next=(hudMode+1)%HUD_LABELS.length;
+    private static int loadMode(File file,int count){
+        if(file.isFile())try{return readMode(file,count);}catch(IOException invalid){}
+        return 0;
+    }
+    private static void saveMode(File choice,int next,int count)throws IOException{
+        File tmp=new File(choice.getPath()+".new");
+        FileOutputStream out=new FileOutputStream(tmp);
+        try{out.write('0'+next);}finally{out.close();}
+        if(readMode(tmp,count)!=next || !tmp.renameTo(choice) || readMode(choice,count)!=next)
+            throw new IOException("save");
+    }
+    private void cycleMode(boolean cluster){
+        File choice=cluster?clusterChoice:modeChoice;
+        int count=cluster?2:HUD_LABELS.length;
+        int next=cluster?(clusterRadarEnabled?0:1):(hudMode+1)%count;
         try{
-            File tmp=new File(modeChoice.getPath()+".new");
-            FileOutputStream out=new FileOutputStream(tmp);
-            try{out.write('0'+next);}finally{out.close();}
-            if(readMode(tmp)!=next || !tmp.renameTo(modeChoice) || readMode(modeChoice)!=next)
-                throw new IOException("save");
+            saveMode(choice,next,count);
         }catch(IOException unavailable){
-            if(Diagnostics.active())Resident.report("hud_mode=save_failed");
+            if(Diagnostics.active())Resident.report(cluster?"cluster_radar_mode=save_failed":"hud_mode=save_failed");
             return;
         }
-        hudMode=next;watchAt=-1;
+        if(cluster)clusterRadarEnabled=next!=0;
+        else {hudMode=next;watchAt=-1;}
         output.settingsChanged();
     }
     private volatile boolean speakTurns,adaptive;
@@ -101,9 +119,14 @@ public final class CameraApp {
         File app=new File("/mnt/ota/app");
         File prefs=new File(folder.equals(Resident.HOME) && app.isDirectory()?app:folder,"touareg-radar");
         if(!prefs.isDirectory())prefs.mkdir();
+        mapChoice=new File(prefs,"map-source");
+        alternateAvailable=store.hasAlternateMap();
+        alternatePreferred=alternateAvailable && loadMode(mapChoice,2)==1;
         // Keep both checksummed settings slots readable by earlier versions.
         modeChoice=new File(prefs,"hud-mode");
-        if(modeChoice.isFile())try{hudMode=readMode(modeChoice);}catch(IOException invalid){hudMode=HUD_ALTERNATE;}
+        hudMode=loadMode(modeChoice,HUD_LABELS.length);
+        clusterChoice=new File(prefs,"cluster-radar-mode");
+        clusterRadarEnabled=loadMode(clusterChoice,3)!=0; // Both legacy positions enable both cards.
         speechChoice=new File(prefs,"carplay-voice.on");
         speakTurns=speechChoice.isFile();
         adaptiveChoice=new File(prefs,"adaptive-voice.on");
@@ -120,6 +143,60 @@ public final class CameraApp {
         if(settings.enabled)startRadar();
     }
     synchronized CameraDB.Load radarSession(){return session;}
+    private boolean isAlternateMap(){return db.count==0?alternatePreferred:Store.isAlternateMap(db);}
+    public synchronized String mapLabel(){return isAlternateMap()?"Альт.":"Touareg+";}
+    public synchronized String mapStatus(int source){
+        if(checkingMap==source)return "Проверка…";
+        if(failedMap==source)return "Сбой проверки";
+        if(source==1 && !alternateAvailable)return "Нет файла";
+        return isAlternateMap()==(source==1)?"Используется":"Выбрать";
+    }
+    public synchronized void chooseMap(final int source){
+        if(source<0 || source>1 || closed || checkingMap>=0 ||
+                source==1 && !alternateAvailable || !Resident.menuAllowed())return;
+        if(isAlternateMap()==(source==1) && alternatePreferred==(source==1))return;
+        failedMap=-1;
+        checkingMap=source;
+        try{
+            Thread worker=new Thread(new Runnable(){
+                public void run(){switchMap(source);}
+            },"TP map source");
+            worker.setDaemon(true);worker.setPriority(Thread.MIN_PRIORITY);worker.start();
+        }catch(RuntimeException unavailable){checkingMap=-1;failedMap=source;}
+    }
+    private void switchMap(int source){
+        boolean ok=false,alternate=source==1;
+        try{
+            CameraDB.Load load=new CameraDB.Load();
+            CameraDB next=store.open(load,alternate,true);
+            CameraDB stats=alternate?loadHistory(load,true):null;
+            synchronized(this){
+                if(closed || !Resident.menuAllowed())return;
+                Detector replacement=session==null?null:new Detector(next);
+                if(session!=null)clearTrack();
+                saveMode(mapChoice,source,2);
+                alternatePreferred=alternate;
+                if(session!=null){
+                    store.publish(next);
+                    bind(next,replacement);
+                    history.use(stats);
+                }
+                ok=true;
+            }
+        }catch(IOException unavailable){
+            if(Diagnostics.active())Resident.report("maps=selection_failed source="+source);
+        }finally{
+            synchronized(this){checkingMap=-1;failedMap=ok?-1:source;}
+        }
+    }
+    private CameraDB loadHistory(CameraDB.Load load,boolean verify)throws InterruptedIOException{
+        try{return store.history(load,verify);}
+        catch(InterruptedIOException stopped){throw stopped;}
+        catch(IOException damaged){
+            if(Diagnostics.active())Resident.report("alternate_history=invalid");
+            return null;
+        }
+    }
     private void startRadar(){
         session=new CameraDB.Load();
         detector=new Detector(db);gps=new Gps();gpsVoice=new GpsVoice();approach=new Approach();
@@ -128,6 +205,7 @@ public final class CameraApp {
         if(session==null)return;
         session.cancelled=true;session=null;
         db.closeReads();store.reset();db=store.current();
+        history.use(null);
         detector=null;gps=null;gpsVoice=null;approach=null;
         displayed=null;spokenVoice=null;source=target=spoken=0;
         trafficHeld=false;trafficAt=-1;
@@ -143,12 +221,23 @@ public final class CameraApp {
     void loadDatabase() throws IOException {loadDatabase(radarSession());}
     boolean loadDatabase(CameraDB.Load token) throws IOException {
         if(token==null || token.cancelled)return false;
+        boolean requested;
+        synchronized(this){requested=alternatePreferred;}
         long start=System.currentTimeMillis();
-        CameraDB next=store.open(token);
+        CameraDB next;
+        try{next=store.open(token,requested,false);}
+        catch(InterruptedIOException stopped){throw stopped;}
+        catch(IOException unavailable){
+            if(!requested)throw unavailable;
+            next=store.open(token);
+            if(Diagnostics.active())Resident.report("maps=alternate_fallback");
+        }
+        CameraDB stats=Store.isAlternateMap(next)?loadHistory(token,false):null;
         long opened=System.currentTimeMillis();
         synchronized(this){
-            if(closed || session!=token || db.count!=0)return false;
+            if(closed || session!=token || db.count!=0 || alternatePreferred!=requested)return false;
             store.publish(next);useLatestDatabase();
+            history.use(stats);
         }
         if(dozor.Diagnostics.active())Resident.report("db=main ms="+(opened-start)+" indexed="+next.indexed+" rows="+next.count+" pagedStart="+next.pagedStart);
         return true;
@@ -334,6 +423,7 @@ public final class CameraApp {
     }
     private void clearTrack(long ms,boolean pause,boolean lost) {
         watchAt=-1;
+        history.clear();
         trafficHeld=false;trafficAt=-1;
         if(pause)detector.pause(ms);
         else if(lost)detector.signalLost();
@@ -350,6 +440,7 @@ public final class CameraApp {
     }
     private void bind(CameraDB current,Detector replacement) {
         db.closeReads();db=current;detector=replacement;approach.reset();
+        history.use(null);
         spoken=0;spokenVoice=null;endNotice=phrase=phraseCamera=false;
     }
     synchronized Detector.Event displayed(){return displayed;}
@@ -449,6 +540,13 @@ public final class CameraApp {
             Detector.issue(sound,settings);
         }
         deliver(sound,ms,heading,current,acceleration,speaking);
+        if(settings.voice!=0 && settings.volume>0 && (settings.groups&Kinds.CAMERAS)!=0 &&
+                history.enter(ms,lat,lon,current,heading,e==null && !output.playing())){
+            String clips=settings.voice==3?Speech.tone(settings,"double_beep.mp3"):
+                Speech.tone(settings,"alert.mp3")+" "+(settings.voice==2?"danil_rus/":"")+"cam-type-105.mp3";
+            output.play(clips,settings.volume,ms);
+            automatic=endNotice=true;phrase=phraseCamera=false;
+        }
         displayed=e;
         output.show(e);
         return e;
@@ -494,7 +592,7 @@ public final class CameraApp {
         int margin=s.margin;
         boolean beep=s.beeper;
         if(dozor.Diagnostics.active())Resident.report("option="+row);
-        if(row==HUD_MODE){cycleMode();return;}
+        if(row==HUD_MODE || row==CLUSTER_RADAR_MODE){cycleMode(row==CLUSTER_RADAR_MODE);return;}
         if(row==TOGGLE_SPEECH || row==TOGGLE_ADAPTIVE){
             File choice=row==TOGGLE_SPEECH?speechChoice:adaptiveChoice;
             boolean before=row==TOGGLE_SPEECH?speakTurns:adaptive;

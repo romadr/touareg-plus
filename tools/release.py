@@ -75,9 +75,11 @@ def compile_app(work):
     for old,new in [
         ('Thread.sleep(100L);','Thread.sleep(Rebind.hold==null?1000L:100L);'),
         ('updatePrimaryDisplay(primaryDisplayService(now),NATIVE_MAP_LEASE,now);',
-         'ClusterPower.prepare(now);\n                        updatePrimaryDisplay(primaryDisplayService(now),NATIVE_MAP_LEASE,now);\n                        ClusterPower.tick(now,nativeMapSelected);'),
+         'ClusterPower.prepare(now);\n                        updatePrimaryDisplay(primaryDisplayService(now),NATIVE_MAP_LEASE,now);\n                        ClusterPower.tick(now,nativeMapSelected);\n                        CarPlayAudio.tick(now);'),
         ('if (selected) {','if (selected && ClusterPower.connected()) {'),
         ('String sequence=request.equals', 'request=ClusterPower.filter(request,file,now);\n                        String sequence=request.equals'),
+        ('return active!=null && active.length==1 && active[0]==58;',
+         'return active!=null && matches(active,tracked);'),
         # C11 has already cleared pending and advanced lastAssert. Keep a blocked
         # mismatch until a matching response, a handoff or the next allowed poll.
         ('try { trackedService.showDisplayables',
@@ -85,7 +87,7 @@ def compile_app(work):
         ('Rebind.rebind(sequence)', 'Rebind.rebind(ClusterPower.sequence(sequence))'),
         ('Rebind.applied=request;', 'ClusterPower.applied(sequence); Rebind.applied=request;'),
         ('updatePrimaryDisplay(null,NATIVE_MAP_LEASE,System.currentTimeMillis());',
-         'ClusterPower.close(); updatePrimaryDisplay(null,NATIVE_MAP_LEASE,System.currentTimeMillis());'),
+         'CarPlayAudio.close(); ClusterPower.close(); updatePrimaryDisplay(null,NATIVE_MAP_LEASE,System.currentTimeMillis());'),
         ('if (name.equals("showDisplayablesResult") && args!=null && args.length==4',
          'if (name.equals("showDisplayablesResult") && args!=null && args.length==4 && args[0] instanceof Integer && args[2] instanceof Integer)\n'
          '                    ClusterPower.reply(((Integer)args[0]).intValue(),args[1] instanceof int[]?(int[])args[1]:null,((Integer)args[2]).intValue(),now);\n'
@@ -176,8 +178,8 @@ def compact_profile(config, height, top, lift=0):
 
 
 
-VERSION='1.0.13'
-NUMBER=10013
+VERSION='1.0.22'
+NUMBER=10022
 INSTALL='TouaregPlus-'+VERSION+'.zip'
 UPGRADE='TouaregPlus-Update-'+VERSION+'.zip'
 UPDATE_PREFIX='TouaregPlusUpdate/'
@@ -272,8 +274,14 @@ def assets():
     data['github-ca.pem']=github_roots()
     maps,manifest=database(Path(os.environ.get('TP_DATA',ROOT/'private/data')))
     data.update(maps)
+    alternate_manifest=None
+    if os.environ.get('TP_HUD_DATA'):
+        from alt_maps import read_bundle
+        alternate,alternate_manifest=read_bundle(Path(os.environ['TP_HUD_DATA']))
+        data.update(alternate)
+        data['ALT-MAP.READY']=b'1\n'
     data['READY']=(sha(manifest)+'\n').encode()
-    return {'data/'+n:raw for n,raw in data.items()},manifest
+    return {'data/'+n:raw for n,raw in data.items()},manifest,alternate_manifest
 
 def script(name,number,inventory='none',installed=False):
     targets='\n'.join('%s %s %d'%(key,path,mode) for key,(path,mode) in TARGETS.items())
@@ -347,7 +355,7 @@ def package(folder,number=NUMBER):
         credits['Credits/'+n]=(KIT/n).read_bytes()
     credits['Credits/CREDITS.txt']+=b'\nCountry grid made with Natural Earth, 1:10m map units and disputed areas. https://www.naturalearthdata.com/\n'
     credits['Credits/MH2p_CarPlay_LICENSE.md'] = (KIT / 'MH2p_CarPlay_LICENSE.txt').read_bytes()
-    data,meta=assets()
+    data,meta,alternate_meta=assets()
     parts.update(data)
     parts.update(shared)
     parts.update(select('modkit','package','prepare','carplay','verify','apply','same'))
@@ -377,6 +385,7 @@ def package(folder,number=NUMBER):
             'update.sh',number,trailer(inventory),installed)
         files['TouaregPlus.card']=(str(number)+'\n').encode()
         files['Credits/ru-tpr1.manifest']=meta
+        if alternate_meta is not None:files['Credits/ALT-MAPS.txt']=alternate_meta
         files.update(credits)
         files['START.txt']=card_guide('upgrade' if installed else 'install')
     upgrade={}

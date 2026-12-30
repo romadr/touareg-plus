@@ -118,7 +118,7 @@ public class DiagRegression {
         long end=8*MIB-48;
         resize(file,end);
         Diagnostics.event("DZ1 проверка целой строки");
-        waitFor(()->d.label().equals("Сбой записи"));
+        waitFor(()->d.label().equals("Лимит журнала"));
         stop(d);
         assert Files.size(file)==end && !Files.exists(log(usb,2));
     }
@@ -244,6 +244,35 @@ public class DiagRegression {
         assert Files.readString(status).equals("ALREADY_INSTALLED\n");
         System.out.println("PASS SD Update pending, failure, success, same version, unchanged latch, logs and opt-in GPS");
     }
+    private static void fallback(Path p)throws Exception{
+        Path slot=Files.createDirectories(p.resolve("sda0/TouaregPlus/Logs")).getParent().getParent();
+        Path home=Files.createDirectory(p.resolve("headunit"));
+        Path local=home.resolve("headunit.log"),older=home.resolve("headunit-previous.log");
+        Files.createFile(slot.resolve("TouaregPlus/replay.on"));
+        Files.createFile(home.resolve("diagnostics.on"));
+        resize(local,500*1024);
+        Files.writeString(local,"DZ1 previous_boot\n",StandardOpenOption.APPEND);
+        Mounted access=new Mounted();
+        Diagnostics d=new Diagnostics(home.toFile(),new String[]{slot.toString()},access,true);
+        d.restore();
+        waitFor(()->d.label().equals("В магнитолу") &&
+            contents(local).contains("state=remount_refused"));
+        assert Diagnostics.active() && !Diagnostics.replay() && !Files.exists(log(slot,1));
+        assert Files.size(local)+Files.size(older)<=MIB;
+        Diagnostics.replay("do_not_export");
+        Diagnostics.event("DZ1 hud_drop");
+        Thread same=worker();
+        access.allow=true;
+        Path run=log(slot,1).getParent();
+        waitFor(()->contents(run.resolve("headunit.log")).contains("DZ1 hud_drop"));
+        assert contents(run.resolve("headunit-previous.log")).contains("DZ1 previous_boot");
+        assert !contents(run.resolve("headunit.log")).contains("do_not_export");
+        assert worker()==same && Diagnostics.replay() && d.label().equals("Запись SD + GPS");
+        stop(d);
+        assert !Files.exists(local) && !Files.exists(older);
+        assert contents(log(slot,1)).contains("DZ1 media write_access=renewed");
+        System.out.println("PASS internal fallback rotation, no GPS, same-worker recovery and export to SD");
+    }
     private static void numbering(Path p)throws Exception{
         Path usb=p.resolve("usb0"),old=log(usb,7),base=old.getParent().getParent();
         Files.createDirectories(old.getParent());
@@ -311,6 +340,7 @@ public class DiagRegression {
         sameSlot(root.resolve("remount"));
         readOnlySlot(root.resolve("readonly"));
         completedUpdate(root.resolve("update"));
+        fallback(root.resolve("fallback"));
         numbering(root.resolve("numbering"));
         diskQuota(root.resolve("full"),0);
         diskQuota(root.resolve("almost-full"),48);

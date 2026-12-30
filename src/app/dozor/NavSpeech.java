@@ -31,7 +31,6 @@ final class NavSpeech {
     private boolean pairConfirmed;
     private long lastGood,firstMoving=-1,retry;
     private Cue pending;
-    private static boolean straight(int t){return t==3 || t==5 || t==11;}
     private static boolean fastExit(int t){return t==8 || t==9 || t==22 || t==23 || t>=51;}
     private static int distance(int metres){
         int best=0;
@@ -102,16 +101,16 @@ final class NavSpeech {
         int stage=0;
         int[] clips=null;
         if(spoken==0 && p.metres>=3000 && p.metres<=100000 && now-firstMoving>=1500){
-            stage=LONG;clips=longLeg(p.metres,straight(type));
-        }else if(straight(type) && !p.lanes){
+            stage=LONG;clips=longLeg(p.metres,PhoneTurn.straight(type));
+        }else if(PhoneTurn.straight(type) && !p.lanes){
             return;
         }else if(eta<=6 && eta>=1.9 && p.metres>=10){
             stage=FINAL;
-            boolean pair=pairConfirmed && !straight(second) && spacing*3.6/speed<=10 && eta>=4.8;
+            boolean pair=pairConfirmed && !PhoneTurn.straight(second) && spacing*3.6/speed<=10 && eta>=4.8;
             if(pair)clips=new int[]{type,56,second};
             else if(eta<3.4 && (type==1 || type==2))clips=new int[]{type==1?54:55};
             else clips=new int[]{type};
-        }else if(!straight(type) && spoken<MAIN && eta>=10 && p.metres>=60 &&
+        }else if(!PhoneTurn.straight(type) && spoken<MAIN && eta>=10 && p.metres>=60 &&
                 (eta<=22 || eta<=30 && p.metres<=200 && speed>=15 && now-firstMoving>=1500)){
             // On a slow departure the phone may keep the same rounded
             // distance until the turn. Give a distance cue while it still fits.

@@ -2,7 +2,7 @@
 #include <errno.h>
 #include "state.c"
 
-extern int rename_error;
+extern int short_write;
 static char state[16385];
 static void read_state(void) {
     FILE *f=fopen(PPS_RG_PATH,"r");
@@ -24,31 +24,36 @@ static void consume(unsigned char *data,size_t n) {
     }
     read_state();
 }
-static void denied(void) {
-    rename_error=EACCES;
-    rg_pps_init();
-    assert(g_pps);
+static void prepare_state(void) {
+    FILE *f=fopen(PPS_RG_PATH,"w");
+    assert(f && !fclose(f));
+    assert(chmod(PPS_RG_PATH,0666)==0);
+}
+static void late_file(void) {
+    assert(unlink(PPS_RG_PATH)==0 || errno==ENOENT);
+    tp_new_session();
+    assert(!g_pps && tp_open_failures==1 && access(PPS_RG_PATH,F_OK)!=0);
+    prepare_state();
     tp_start_result_seen(0);
     read_state();
     assert(!tp_errors && strstr(state,"start_requests:n:1\n"));
     assert(strstr(state,"session_active:b:false\n"));
-    char field[64];
-    snprintf(field,sizeof(field),"replace_errno:n:%d\n",EACCES);
-    assert(strstr(state,field));
+    assert(strstr(state,"open_failures:n:1\n"));
     unsigned char turn[]={64,64,0,17,82,2, 0,6,0,1,0,8, 0,5,0,3,2};
     unsigned char start[]={64,64,0,30,82,1, 0,5,0,1,1, 0,8,0,10,0,0,0,140,
                            0,6,0,13,0,8, 0,5,0,20,1};
     consume(turn,sizeof(turn));
     consume(start,sizeof(start));
     assert(strstr(state,"slot_0_type:n:2\n") && strstr(state,"distance_known:n:1\n"));
-    assert(strstr(state,"source_supports_rg:n:1\n") && strstr(state,field));
+    assert(strstr(state,"source_supports_rg:n:1\n"));
     unsigned seq=tp_seq;
     tp_start_result_seen(0);
     assert(tp_seq==seq); /* subscription status cannot renew a live turn */
 }
 int main(int argc,char **argv) {
-    if(argc==2 && !strcmp(argv[1],"--denied")){denied();return 0;}
-    rg_pps_init();
+    if(argc==2 && !strcmp(argv[1],"--late-file")){late_file();return 0;}
+    prepare_state();
+    tp_new_session();
     assert(g_pps);
     if(argc>1) {
         unsigned char bytes[2048];
@@ -86,15 +91,13 @@ int main(int argc,char **argv) {
     assert(strstr(state,"slot_0_exit_angle:n:0\n"));
     consume(desc,sizeof(desc));
     assert(strstr(state,"slot_0_exit_angle:n:1000\n"));
-    /* An open reader retains the old inode. No truncation during a batch. */
-    FILE *prev=fopen(PPS_RG_PATH,"r");
-    assert(prev);
+    struct stat prev, current;
+    assert(stat(PPS_RG_PATH,&prev)==0);
     route[23]=route[24]=255;
     consume(route,sizeof(route));
     assert(!strstr(state,"slot_0_type") && slot_find(65535)<0);
-    char old[16384];
-    size_t got=fread(old,1,sizeof(old)-1,prev);old[got]=0;fclose(prev);
-    assert(strstr(old,"slot_0_iap_idx:n:8\n"));
+    assert(stat(PPS_RG_PATH,&current)==0);
+    assert(prev.st_ino==current.st_ino && (current.st_mode & 0777)==0666);
     unsigned char change[]={64,64,0,12,82,1,0,6,0,13,0,9};
     consume(change,sizeof(change));
     assert(strstr(state,"distance_known:n:0\n"));
@@ -139,17 +142,13 @@ int main(int argc,char **argv) {
     assert(pps_end(g_pps)==HOOK_ERR_IO);
     read_state();
     assert(strstr(state,"session_active:b:false"));
-    rename_error=EIO;
-    pps_begin(g_pps);
-    pps_write_int(g_pps,"should_not_replace",1);
-    assert(pps_end(g_pps)==HOOK_ERR_IO);
-    read_state();
-    assert(strstr(state,"session_active:b:false"));
-    pps_close(g_pps);
-    denied();
+    short_write=1;
+    rg_on_update(stop,sizeof(stop));
+    assert(stat(PPS_RG_PATH,&current)==0 && current.st_size==0 && tp_errors==1);
+    short_write=0;
     consume(stop,sizeof(stop));
-    assert(strstr(state,"route_state:n:0\n") && !strstr(state,"slot_0_type"));
-    puts("PASS denied snapshot replacement, complete turn and stop, no fallback on I/O error");
-    puts("PASS native RG late description, slot order, sentinel, changed index, stop, atomic replacement and overflow");
+    assert(strstr(state,"route_state:n:0\n"));
+    pps_close(g_pps);
+    puts("PASS native RG snapshots, stable file permissions, late description, slot order, stop, overflow and short-write recovery");
     return 0;
 }

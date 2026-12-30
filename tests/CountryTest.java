@@ -47,6 +47,17 @@ public class CountryTest implements InvocationHandler {
         assert Y5Country.choose(0,"",false,"RUS",false,1).equals("");
         assert Y5Country.choose(-1,"",false,"",false,0).equals("");
     }
+    static void fallback(){
+        assert Y5Country.forWifi(0,0,"","","").equals("");
+        assert Y5Country.forWifi(14999,0,"","","").equals("");
+        assert Y5Country.forWifi(15000,0,"","","").equals("RUS");
+        assert Y5Country.forWifi(20000,0,"DEU","RUS","").equals("");
+        assert Y5Country.forWifi(25000,0,"DEU","","DEU").equals("DEU");
+        assert Y5Country.forWifi(30000,0,"","","").equals("");
+        assert Y5Country.forWifi(45000,0,"","","").equals("DEU");
+        assert Y5Country.forWifi(50000,1,"","","").equals("");
+        Y5Country.forWifi(55000,0,"RUS","","RUS");
+    }
     void acknowledge(long now,int code)throws Exception{
         Field clock=CarPlayStatusTest.field(client,"started");
         clock.setLong(client,System.currentTimeMillis()-20);
@@ -76,15 +87,16 @@ public class CountryTest implements InvocationHandler {
                 if(previous==1)assert sec>=305 && sec<=317;
                 if(previous==2)assert sec>=605 && sec<=629;
                 if(previous==3)assert sec>=900 && sec<=912;
+                if(previous==4)assert sec>=1200 && sec<=1224;
                 previous++;
                 acknowledge(now,0);
             }
             if(sec==899)assert previous==3;
             if(sec==915)assert previous==4;
         }
-        assert previous==4:requests; // No more sends on persistent loss or stale GPS.
+        assert previous==5:requests; // Renew the last country after GPS loss.
         in.close();
-        System.out.println("PASS active 5 GHz at startup, 5-minute country renewals, loss at 15 min, no flood or stale renewal");
+        System.out.println("PASS active 5 GHz at startup, 5-minute renewals, permission loss and last-country renewal after GPS loss");
     }
     void requestLimits()throws Exception{
         DSIProxyFactory.other=()->mock(DSIProxy.class);
@@ -138,9 +150,10 @@ public class CountryTest implements InvocationHandler {
     }
     public static void main(String[] args)throws Exception{
         gates();
+        fallback();
         new CountryTest().run();
         new CountryTest().refresh();
         new CountryTest().requestLimits();
-        System.out.println("PASS packaged VW country priority, offline GPS, missing VW position, stale/demo/conflict/border gates and single WLAN request");
+        System.out.println("PASS VW country priority, offline GPS, missing-country RUS fallback, last country, demo and conflict handling");
     }
 }

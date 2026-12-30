@@ -6,8 +6,8 @@ import org.dsi.ifc.networking.*;
 
 /** Only the factory navigation country input is written. Never set channels or force 5 GHz. */
 final class Y5Wifi implements DSIWLANListener {
-    // P2869 can wait ten minutes for the HMI country. Every renewal still
-    // requires an independently validated candidate from the current poll.
+    // P2869 can wait ten minutes for the HMI country. Renew the country
+    // selected by Y5Country before the firmware's permission expires.
     private static final long REFRESH_MS=300000L, BACKOFF_MS=30000L;
     private final int[] attrs={25,29};
     private DSIWLAN service;
@@ -56,7 +56,7 @@ final class Y5Wifi implements DSIWLANListener {
                 if (age<BACKOFF_MS) return;
                 if (result==0) {
                     if (allowed==0 && wasAllowed) cause="permission_lost";
-                    else if (allowed==1 && age>=REFRESH_MS) cause="renew";
+                    else if (age>=REFRESH_MS) cause="renew";
                     else return;
                     attempt=0;
                 } else if (result==3 && attempt<2) cause="retry";

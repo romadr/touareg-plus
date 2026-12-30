@@ -1,7 +1,9 @@
-Touareg+ 1.0.13 • local P2869 candidate • non-commercial use only
+Touareg+ 1.0.22 • local P2869 candidate • non-commercial use only
 Based on Touarego Community C11 Classic. Includes the C11.3 Waze changes.
 Renderer derived from fifthBro (CC BY-NC-SA 4.0) and the European C11 port.
 Startup and video ideas from a78c7 v25.3, including per-surface decode, luma sizing and early window readiness.
+CarPlay metadata, album art and playback position use the BAP/DSI integration documented by a78c7 v25.4.4.
+https://github.com/a78c7/touareg-cn-carplay-mods/releases/tag/v25.4.4
 TP1.1.6 receiver derives from C11 QUELLEN/C9/native/stream, retaining the Classic header.
 GOP removal, AU markers, ZeroDisplayDelay and reference count handling follow a78c7 v25.3.
 Includes work by luka-dev and LawPaul. See the original notices and terms in this directory.

@@ -14,6 +14,7 @@ final class EppInput implements LiveFeed.Input, EsoPosProviderFullReply, IProxyL
     private EsoPosProviderFullProxy client;
     private Agent agent;
     private volatile boolean changed=true;
+    private volatile long lastPosition=System.currentTimeMillis();
     private boolean configured;
     EppInput(LiveFeed target){feed=target;}
     void open() throws Exception {
@@ -42,12 +43,15 @@ final class EppInput implements LiveFeed.Input, EsoPosProviderFullReply, IProxyL
     }
     public void updatePosition(sPosition p,String[] unused){
         if(connection==null)return;
+        long now=System.currentTimeMillis();
+        lastPosition=now;
         if(p==null){feed.noGps();return;}
         try {
-            feed.direct(System.currentTimeMillis(),p.getTimestamp(),p.getLatitude(),p.getLongitude(),
+            feed.direct(now,p.getTimestamp(),p.getLatitude(),p.getLongitude(),
                         p.getNumSatInUse(),p.getHorzStdDev());
         } catch(Throwable missing){feed.noGps();}
     }
+    boolean silent(long now,long limit){return !LiveFeed.fresh(now,lastPosition,limit);}
     public void updatezFASData(sZFAS unused){}
     public void updateASIVersion(String version,boolean valid){}
     public void close(){

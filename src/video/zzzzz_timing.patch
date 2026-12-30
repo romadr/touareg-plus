@@ -15,13 +15,6 @@
 +}
  #include "yandex_position.h"
  #include "stream_state.h"
-@@ -303,5 +313,5 @@
-     const char *did = getenv("CL_DISPID");
-     if (!did || !*did) { setenv("CL_DISPID", "58", 1); did = "58"; }
--    char show_seq[64]; snprintf(show_seq, sizeof show_seq, "hold%s,33;rate10;st", did);   /* ours on top, native 33 kept underneath */
-+    const char *show_seq = "hold58;rate10;st";   /* display 4: CarPlay alone until release */
-     const char *back_seq = getenv("CL_BACKSEQ") ? getenv("CL_BACKSEQ") : "unhold;33;vis1;rate10;st";
-     logm("clusterd start", getpid());
 @@ -348,5 +358,5 @@
                      waze_guidance_reset(&waze_guidance);
                  }

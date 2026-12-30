@@ -77,14 +77,14 @@ public class ScrollTest extends ColumnTest {
         System.out.println("PASS Touareg+ hierarchy, locked controls, two modes and Radar");
         for(int i=0;i<9;i++){
             if(i==5){optionalCell=cells[i];assert !cells[i].visible && cells[i].listener!=null;continue;}
-            if(i==8){lastCell=cells[i];assert !lastCell.visible;rows[7].listener=lastCell.listener;continue;}
-            if(i==6)assert rows[5].text.contains("Обновить базу");
+            if(i==8){lastCell=cells[i];assert rows[7].text.contains("Подсказки на приборке");}
+            if(i==6)assert rows[5].text.contains("Базы");
             if(i==7)assert rows[6].text.contains("Умная озвучка");
             assert nested[i].enabled && nested[i].visible && nested[i].width==1010;
             assert cells[i].width==1010 && cells[i].enabled && cells[i].listener!=null;
             rows[i>5?i-1:i].listener=cells[i].listener;
         }
         assert detail.visible && !check.visible && label.width==578 && label.text.equals("Сигнал при превышении");
-        assert !lastCell.visible;
+        assert lastCell.visible;
     }
 }

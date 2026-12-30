@@ -4,7 +4,6 @@ CARD=${0%/*}
 case "$CARD" in /fs/sda0|/fs/sdb0) ;; *) exit 0;; esac
 KIT=$CARD/TouaregPlusUpdate/Update
 started=$CARD/TouaregPlusUpdate/Started
-[ ! -e "$started" ] && [ ! -L "$started" ] || exit 0
 [ -f "$CARD/TouaregPlus.card" ] && [ ! -L "$CARD/TouaregPlus.card" ] &&
     [ "$(cat "$CARD/TouaregPlus.card")" = "@VERSION_NUMBER@" ] || exit 0
 @BOOT_COMMON@
@@ -13,11 +12,26 @@ started=$CARD/TouaregPlusUpdate/Started
 # Only the full installer holds a temporary service wrapper.
 discard_held() { :; }
 
-# Claim this SD once, including on failure. A normal boot with the card
-# left in must not repeat a partial transaction or start another reboot.
+# Allow a single retry after a process died while checking, before the
+# installer writes anything to the live installation.
 [ -d "$KIT" ] && [ ! -L "$CARD/TouaregPlusUpdate" ] && [ ! -L "$KIT" ] &&
     [ ! -L "$CARD/TouaregPlus-status.txt" ] || exit 1
-mkdir "$started" && sync || fail CHECK_CARD
+if [ -e "$started" ] || [ -L "$started" ]; then
+    [ -d "$started" ] && [ ! -L "$started" ] && [ -f "$started/pid" ] &&
+        [ ! -L "$started/pid" ] &&
+        [ ! -e "$STATE/pending" ] && [ ! -e "$STATE/changing-bits" ] || exit 0
+    case "$(cat "$CARD/TouaregPlus-status.txt" 2>/dev/null)" in
+        PRECHECK|'PRECHECK backups'|'PRECHECK installed'|CHECK_PACKAGE) ;;
+        *) exit 0;;
+    esac
+    previous_pid=$(cat "$started/pid")
+    case "$previous_pid" in ''|0|*[!0-9]*) exit 0;; esac
+    kill -0 "$previous_pid" 2>/dev/null && exit 0
+    mkdir "$started/Retry" 2>/dev/null || exit 0
+else
+    mkdir "$started" || fail CHECK_CARD
+fi
+stamp "$started/pid" "$$" || fail CHECK_CARD
 for other in Meta Data Mods Recovery TPCheck TouaregPlus-restored; do
     [ ! -e "$CARD/$other" ] || fail MIXED_MEDIA
 done

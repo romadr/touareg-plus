@@ -25,6 +25,7 @@ public final class Resident implements Runnable,CameraApp.Output,Detector.Projec
     final File root;
     final TripLog log;
     final Diagnostics diag;
+    private final ClusterRadar clusterRadar;
     volatile CameraApp app;
     private volatile Detector.Event event;
     private volatile long eventTime;
@@ -43,15 +44,16 @@ public final class Resident implements Runnable,CameraApp.Output,Detector.Projec
     }
     Resident(File folder,TripLog logger) {
         root=folder; log=logger; diag=new Diagnostics(Diagnostics.preferences(folder)); startStop=new StartStop(folder); audio=new Announcement(new File(root,"pcm-v6"),log);
-
+        clusterRadar=new ClusterRadar(folder.equals(HOME)?new File("/tmp/tp_cluster_radar"):new File(folder,"tp_cluster_radar"));
+        demos=new HudDemo(clusterRadar);
     }
     public static void report(String s) {
         try { if(dozor.Diagnostics.active())vwcn.Log.log("DZ1 resident "+s); } catch(Throwable unused) {}
     }
-    final HudDemo demos=new HudDemo();
+    final HudDemo demos;
     public void demoPress(int which){demos.press(which);}
     public String demoLabel(int which){return demos.label(which);}
-    public void stopDemo(){demos.stop();}
+    public void stopDemo(){demos.stopHud();}
     public static boolean menuAllowed(){
         try{return !de.vw.mib.asl.api.system.ASLSystemFactory.getSystemApi()
                 .getDriverDistractionPreventionService().isDriverDistractionPreventionRequired();}
@@ -203,7 +205,7 @@ public final class Resident implements Runnable,CameraApp.Output,Detector.Projec
                 boolean phoneDue=now>=phoneAt || now<phoneAt-500;
                 if(phoneDue){
                     Settings cfg=app.settings();
-                    phoneAt=now+vwcn.CameraHud.phone(cfg.guidance,NavSpeech.enabled(cfg,app.speakTurns()));
+                    phoneAt=now+vwcn.CameraHud.phone(cfg.guidance,NavSpeech.enabled(cfg,app.speakTurns()),app.clusterRadarEnabled());
                 }
                 if(now>=hudAt || now<hudAt-500){
                     demos.tick(now);
@@ -241,6 +243,9 @@ public final class Resident implements Runnable,CameraApp.Output,Detector.Projec
                 if(phoneDue)try{speech(System.currentTimeMillis());}
                 catch(Throwable unavailable){prompts.clear(audio);closeSpeechCar();if(dozor.Diagnostics.active())report("turn_voice=unavailable");}
                 long time=System.currentTimeMillis();
+                vwcn.PhoneTurn clusterTurn=app.clusterRadarEnabled()?vwcn.CameraHud.clusterTurn(time):null;
+                clusterRadar.flush(time,clusterTurn==null?0:clusterTurn.clusterArrow(),
+                    clusterTurn==null?0:clusterTurn.metres);
                 long delay=Math.max(20,Math.min(Math.min(hudAt,phoneAt)-time,Math.min(carAt-time,menuAt-time)));
                 delay=Math.max(20,Math.min(delay,signals.tick(this,time)));
                 // Keep the radar fallback cadence independent of ignition work.
@@ -249,7 +254,7 @@ public final class Resident implements Runnable,CameraApp.Output,Detector.Projec
         } catch(Throwable t) {if(dozor.Diagnostics.active())report("stopped="+t.getClass().getName());}
         finally {
             if(app!=null)app.close();
-            startStop.close();phoneWindow.close();demos.close();
+            clusterRadar.close();startStop.close();phoneWindow.close();demos.close();
             try {if(inputs!=null)inputs.close();}catch(Throwable ignored){}
             try {if(grid!=null)grid.close();}catch(Throwable ignored){}
             try {vwcn.CameraHud.clearLive();}catch(Throwable ignored){}
@@ -301,19 +306,21 @@ public final class Resident implements Runnable,CameraApp.Output,Detector.Projec
     private void publish(Detector.Event e){
         try {
             Settings s=app.settings();
-            if(e==null || e.id==0 || e.rear || e.distance<=0 || !s.enabled || !s.hud ||
-               (s.groups & AlertLimits.group(e.kind))==0)vwcn.CameraHud.live(0,0,0,null);
-            else {
+            boolean cluster=app.clusterRadarEnabled();
+            if(e!=null && e.id!=0 && !e.rear && e.distance>0 && e.distance<=Detector.MAX_DISTANCE &&
+               s.enabled && (s.hud || cluster) && (s.groups & AlertLimits.group(e.kind))!=0) {
                 int limit=HudSign.limit(e);
                 int tile=HudSign.tile(e.kind,limit);
-                vwcn.CameraHud.live(e.id,e.distance,tile,HudSign.title(e),limit);
-            }
+                clusterRadar.offer(tile,cluster?e.distance:0,eventTime);
+                if(s.hud){vwcn.CameraHud.live(e.id,e.distance,tile,HudSign.title(e),limit);return;}
+            }else clusterRadar.offer(0,0,0);
+            vwcn.CameraHud.live(0,0,0,null);
         }catch(Throwable unavailable){vwcn.CameraHud.live(0,0,0,null);}
     }
     public void settingsChanged(){
         if(!app.speakTurns())audio.cancelNavigation();
         vwcn.CameraHud.configure(app.settings(),app.hudMode());
-        if(!app.settings().guidance)vwcn.CameraHud.phone(false);
+        if(!app.settings().guidance)vwcn.CameraHud.phone(false,false,app.clusterRadarEnabled());
         long age=System.currentTimeMillis()-eventTime;
         publish(age>=0 && age<1000?event:null);
     }

@@ -23,7 +23,7 @@ class Rebind {
     static boolean rebind(String seq){
         writes.add(seq);
         if(seq.startsWith("unhold;"))hold=null;
-        if(seq.startsWith("hold")){assert seq.startsWith("hold58;");hold=new int[]{58};}
+        if(seq.startsWith("hold")){assert seq.startsWith("hold58,33;");hold=new int[]{58,33};}
         return true;
     }
 }
@@ -48,7 +48,7 @@ public class ClusterPowerTest implements BAPValueObserverable {
     static void tick(boolean vw){
         long n=now();ClusterPower.prepare(n);ClusterPower.tick(n,vw);
     }
-    static final String hold="hold58;rate10;st;#1",back="unhold;33;vis1;rate10;st;#2";
+    static final String hold="hold58,33;rate10;st;#1",back="unhold;33;vis1;rate10;st;#2";
     static void idle() throws Exception {
         int n=Rebind.writes.size();
         for(String s:new String[]{hold,back,"1"}){
@@ -69,7 +69,7 @@ public class ClusterPowerTest implements BAPValueObserverable {
         put(rx,1);tick(false);
         primary(false,false,true); // Radio/menu, no foreground smartphone layer.
         assert ClusterPower.filter(hold,req,now()).equals(hold);
-        assert ClusterPower.filter("hold58,33;rate10;st;",req,now()).equals("");
+        assert ClusterPower.filter("hold58;rate10;st;",req,now()).equals("");
         assert ClusterPower.sequence(hold).equals(hold);
         primary(true,true,true);
         primary(true,false,false);
@@ -94,7 +94,7 @@ public class ClusterPowerTest implements BAPValueObserverable {
     }
     static void hiddenRepeat(ClusterVisibility v,ClusterPowerTest source) throws Exception {
         int[] calls={0};
-        Rebind.holdSvc=(display,ids)->{assert display==4 && ids[0]==58 && ids.length==1;calls[0]++;};
+        Rebind.holdSvc=(display,ids)->{assert display==4 && ids[0]==58 && ids.length==2 && ids[1]==33;calls[0]++;};
         set(null,RebindWatch.class,"registered",true);
         long start=now();
         RebindWatch.poll(start);
@@ -119,7 +119,7 @@ public class ClusterPowerTest implements BAPValueObserverable {
     }
     static void repeat() throws Exception {
         int[] calls={0};
-        Rebind.holdSvc=(display,ids)->{assert display==4 && ids[0]==58 && ids.length==1;calls[0]++;};
+        Rebind.holdSvc=(display,ids)->{assert display==4 && ids[0]==58 && ids.length==2 && ids[1]==33;calls[0]++;};
         set(null,RebindWatch.class,"registered",true); // Fake active DSI subscription
         long start=now();
         RebindWatch.poll(start);
@@ -150,9 +150,10 @@ public class ClusterPowerTest implements BAPValueObserverable {
         radio();assert ClusterPower.connected();
         assert ClusterPower.filter(hold,req,now()).equals(hold);
         Rebind.rebind(ClusterPower.sequence(hold));ClusterPower.applied(hold);tick(false);
-        assert Arrays.equals(Rebind.hold,new int[]{58});
+        assert Arrays.equals(Rebind.hold,new int[]{58,33});
         ClusterPower.tick(now()+2000,false);assert Rebind.writes.size()==1;
         ClusterPower.result(4,new int[]{58,33});ClusterPower.tick(now()+2200,false);
+        assert ClusterPower.filter("hold58,33;rate10;st;#boot-repeat",req,now()).isEmpty();
         assert !top.exists() && Rebind.writes.size()==1;
         ClusterPower.result(4,new int[]{103,58});tick(false);
         assert !top.exists() && Rebind.writes.size()==1;
@@ -181,7 +182,7 @@ public class ClusterPowerTest implements BAPValueObserverable {
         v.bapValueChanged(source,flag(true),null,null);idle();
         put(rx,1);tick(false);
         Rebind.rebind(hold);ClusterPower.applied(hold);tick(false);
-        ClusterPower.result(4,new int[]{58});ClusterPower.tick(now()+2000,false);
+        ClusterPower.result(4,new int[]{58,33});ClusterPower.tick(now()+2000,false);
         assert !top.exists();
         repeat();assert !ClusterPower.mayRepeat(now());
         tick(false);
@@ -196,10 +197,10 @@ public class ClusterPowerTest implements BAPValueObserverable {
         assert Rebind.hold==null && Rebind.writes.get(Rebind.writes.size()-1).startsWith("unhold;33;");
         primary(false,false,true);tick(false);
         Rebind.rebind(ClusterPower.sequence(hold));ClusterPower.applied(hold);
-        assert Arrays.equals(Rebind.hold,new int[]{58});
+        assert Arrays.equals(Rebind.hold,new int[]{58,33});
         put(rx,0);tick(false);assert Rebind.hold==null;
         assert Rebind.writes.get(Rebind.writes.size()-1).equals("unhold;33;st");
-        System.out.println("PASS exclusive CarPlay 58, VW 33, radio 58 and disconnect 33");
+        System.out.println("PASS CarPlay and radio hold 58 over 33, VW and disconnect return to 33");
         int n=Rebind.writes.size();
         diag.delete();tick(false);ClusterPower.close();assert Rebind.writes.size()==n;
         System.out.println("PASS cold boot, stale files, BAP, OEM layer loss, hidden disconnect, reconnect and idle");

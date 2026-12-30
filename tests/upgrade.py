@@ -1,6 +1,6 @@
 """Run a normal ModKit v2 startup with only the Update SD in the fixture."""
 from pathlib import Path
-from shutil import which
+from shutil import rmtree, which
 from zipfile import ZipFile
 import subprocess
 from release import OUT, UPGRADE, UPDATE_PREFIX, PREFIX, NUMBER, trailer
@@ -75,7 +75,7 @@ def check_upgrade(root,card,rec,service,service0,persist,state,pc,boot):
         assert latch.is_dir() and not boot.exists() and not (state/'pending').exists()
         assert (state/'installed').read_text()==previous
         assert execute(entry,MODKIT_VERSION='2').stdout==b''
-        latch.rmdir()  # A fresh SD for the next independent scenario.
+        rmtree(latch)  # A fresh SD for the next independent scenario.
         print('PASS Update refuses',want,flush=True)
     reject('UNKNOWN_INSTALLATION','1')
     framework_bytes=persist.read_bytes()
@@ -97,12 +97,17 @@ def check_upgrade(root,card,rec,service,service0,persist,state,pc,boot):
     # The test itself changed the framework mtime. All other files are intact.
     assert {**before,persist:protected()[persist]}==protected()
     before=protected()
+    # A previous boot died while reading the old installation. It did not
+    # write pending, and its process cannot be running.
+    latch.mkdir()
+    (latch/'pid').write_text('2147483647\n')
+    status.write_text('PRECHECK installed\n')
     r=execute(framework)
     post=(logs/'TouaregPlus-Post.log')
     assert r.returncode==0 and b'WAITING_FOR_POST' in r.stdout and post.exists(),r.stdout[-1800:]
     assert status.read_text().startswith('INSTALLED '+str(NUMBER)+' '),post.read_text()[-1500:]
     assert b'not found' not in post.read_bytes() and r.stdout.count(b'post update install TouaregPlus')==1
-    assert reset.read_text().strip()=='gem-reset' and latch.is_dir()
+    assert reset.read_text().strip()=='gem-reset' and (latch/'Retry').is_dir()
     assert not boot.exists() and not (state/'pending').exists() and not legacy.exists()
     assert jar.read_bytes()==desired and (state/'installed').read_text().strip()==str(NUMBER)
     assert before==protected()
@@ -110,7 +115,7 @@ def check_upgrade(root,card,rec,service,service0,persist,state,pc,boot):
     stamp=status.stat().st_mtime_ns
     r=execute(framework)
     assert r.returncode==0 and not reset.exists() and status.stat().st_mtime_ns==stamp
-    latch.rmdir()
+    rmtree(latch)
     r=execute(framework)
     assert r.returncode==0 and status.read_text().strip()=='ALREADY_INSTALLED',r.stdout[-1800:]
     assert not reset.exists() and not boot.exists() and before==protected()

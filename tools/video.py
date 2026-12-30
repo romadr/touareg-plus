@@ -113,7 +113,7 @@ def check(original, data):
         if b'dio_cluster.so\0' in original:
             assert b'dio_cluster.so\0' in data and b'snapshot_end\0' in data
             assert old[0]==new[0]==['libc.so.3'] and old[2]==new[2],(old[0],new[0],old[2]^new[2])
-            assert new[1]-old[1] <= {'mkstemp','fchmod','rename','unlink'},new[1]-old[1]
+            assert new[1]-old[1] <= {'write'},new[1]-old[1]
             return
         receiver_layout(original)
         receiver_layout(data)

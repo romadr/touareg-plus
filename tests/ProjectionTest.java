@@ -11,6 +11,7 @@ import vwcn.*;
 /** Exercise the packaged guidance reader, mux, helper transport and stationary previews. */
 public final class ProjectionTest extends LiveTest {
     static final Path state=Path.of("data/cluster_cp.state");
+    static final Path radarState=Path.of("data/tp_cluster_demo_test");
     static String sample(int metres,int type){
         return "@cluster_cp\nsession_active:b:true\nroute_state:n:1\nsource_supports_rg:n:1\n"+
             "dist_to_maneuver:n:"+metres+"\nslot_0_iap_idx:n:7\nslot_0_type:n:"+type+
@@ -28,8 +29,15 @@ public final class ProjectionTest extends LiveTest {
         RouteFixture.active=true;
         CameraHud.phone(false);
         assert !RouteFixture.route() && Bridge.started==0;
-        // The real native writer produced this generation after a denied rename.
+        // The native publisher recovered after the boot file appeared.
         String packet=Files.readString(Path.of("data/native.state"));
+        Files.writeString(state,packet);
+        CameraHud.phone(false,false,true);
+        long received=System.currentTimeMillis();
+        var clusterTurn=CameraHud.clusterTurn(received);
+        assert clusterTurn.clusterArrow()==(1<<17 | 2<<11 | 511) && clusterTurn.metres==140;
+        assert CameraHud.clusterTurn(received+5001)==null;
+        assert layout.length==1 && Bridge.started==0;
         phone(packet);
         until(()->layout.length==2 && logged("guidance type=2 "));
         assert distance==1400 && Bridge.started==1 && !RouteFixture.route();
@@ -163,7 +171,7 @@ public final class ProjectionTest extends LiveTest {
         System.out.println("PASS adaptive, fixed, distance clearing, resume, still one overlay, timer "+held+" ms, cached helper, VW takeover");
         Thread.sleep(150);
         Files.deleteIfExists(state);
-        HudDemo demo=new HudDemo();
+        HudDemo demo=new HudDemo(new ClusterRadar(radarState.toFile()));
         startPreview(demo,1,System.currentTimeMillis(),-1);
         assert "Камера 600 м".equals(Bridge.street) && !Bridge.descriptor;
         long at=System.currentTimeMillis();
@@ -196,15 +204,26 @@ public final class ProjectionTest extends LiveTest {
         setup();
         phone(sample(299,255));phone(sample(299,1).replace("current_slot:n:0",""));
         phone(sample(299,1).replace("route_state:n:1","route_state:n:0"));
+        for(int type:new int[]{3,5,11}){
+            Files.writeString(state,sample(300,type));
+            CameraHud.phone(true,true,true);
+            assert CameraHud.clusterTurn(System.currentTimeMillis())==null && CameraHud.voiceTurn().type==type;
+            assert Bridge.started==0;
+        }
+        Files.writeString(state,sample(1001,1));
+        CameraHud.phone(true,true,true);
+        assert CameraHud.clusterTurn(System.currentTimeMillis())==null && CameraHud.voiceTurn().metres==1001;
         assert Bridge.started==0;
-        phone(sample(810,1));
+        Files.writeString(state,sample(1000,1));
+        CameraHud.phone(true,true,true);
+        assert CameraHud.clusterTurn(System.currentTimeMillis()).metres==1000;
         if(Boolean.getBoolean("hudFault")){
             until(()->"Налево".equals(Bridge.street));
-            assert layout.length==1 && distance==8100;
+            assert layout.length==1 && distance==10000;
             CameraHud.clearLive();until(()->Bridge.ended==1);return;
         }
         until(()->layout.length==2 && logged("guidance type=1 "));
-        assert distance==8100 && Bridge.street.equals("Тестовая");
+        assert distance==10000 && Bridge.street.equals("Тестовая");
         phone(sample(809,1).replace("Тестовая улица","\nslot_0_description:s:Берёзовый пер."));
         until(()->distance==8090 && "Берёзовый".equals(Bridge.street));
         CameraHud.live(42,2100,60,"Камера");
@@ -248,12 +267,35 @@ public final class ProjectionTest extends LiveTest {
         assert Bridge.ended==2;
         CameraHud.clearLive();route=false;Files.delete(state);
         assert failure==null:failure;
-        System.out.println("PASS 810 m, radar, 300/299, pair, circle, lanes, next turn, stale input, switch, VW priority");
+        System.out.println("PASS 1001/1000 m, radar, 300/299, pair, circle, lanes, next turn, stale input, switch, VW priority");
+    }
+    void hudRecovery()throws Exception{
+        setup();
+        failSink=true;
+        phone(sample(990,1));
+        until(()->layout.length==1 && "Налево".equals(Bridge.street) && logged("hud=picture_retry"));
+        failSink=false;
+        long due=System.nanoTime()+8500000000L;
+        while(layout.length==1 && System.nanoTime()<due){
+            phone(sample(990,1));
+            Thread.sleep(200);
+        }
+        assert layout.length==2 && pictures==1 && Bridge.started==1 && Bridge.ended==0;
+        until(()->"Тестовая".equals(Bridge.street));
+        Files.writeString(state,sample(1001,1));
+        CameraHud.phone(true,true,true);
+        until(()->layout.length==1 && Bridge.ended==1);
+        assert CameraHud.clusterTurn(System.currentTimeMillis())==null && CameraHud.voiceTurn().metres==1001;
+        CameraHud.clearLive();
+        Files.delete(state);
+        assert failure==null:failure;
+        System.out.println("PASS HUD text survives missing picture, same turn recovers on confirmed sink, the arrow clears above 1 km");
     }
     private VehicleInput motion;
-    private void parked(int gear){
+    private void parked(int gear){motion(gear,0);}
+    private void motion(int gear,float kmh){
         var high=new DynamicVehicleInfoHighFrequent();
-        high.speed=new CarBCSpeed();high.speed.state=1;
+        high.speed=new CarBCSpeed();high.speed.state=1;high.speed.value=kmh;
         var mid=new DynamicVehicleInfoMidFrequent();mid.selector=gear;
         motion.updateDynamicVehicleInfoMidFrequent(mid,1);
         motion.updateDynamicVehicleInfoHighFrequent(high,1);
@@ -283,7 +325,7 @@ public final class ProjectionTest extends LiveTest {
     }
     void previews()throws Exception{
         setup();
-        HudDemo demo=new HudDemo();
+        HudDemo demo=new HudDemo(new ClusterRadar(radarState.toFile()));
         int old=Bridge.started,before=pictures;
         long at=System.currentTimeMillis();
         locked=true;demo.press(1);demo.tick(at);
@@ -329,6 +371,63 @@ public final class ProjectionTest extends LiveTest {
         assert motion==null && failure==null:failure;
         System.out.println("PASS 7 radar examples, 8 maneuvers, countdown, one window, end, P guard, cancel and live preemption");
     }
+    void clusterPreviews()throws Exception{
+        setup();
+        ClusterRadar output=new ClusterRadar(radarState.toFile());
+        HudDemo demo=new HudDemo(output);
+        int old=Bridge.started,before=pictures;
+        long start=System.currentTimeMillis();
+        try {
+            locked=true;demo.press(HudDemo.CLUSTER);demo.tick(start);output.flush(start,0,0);
+            assert !Files.exists(radarState) && demo.label(HudDemo.CLUSTER).equals("Только в P");
+            locked=false;
+            demo.press(HudDemo.CLUSTER);demo.tick(start);output.flush(start,0,0);
+            int[] tiles={60,60,217,217,206,206};
+            for(int i=0;i<tiles.length;i++){
+                long at=start+4200*i;
+                int arrow=(1<<17)|(new int[]{1,23,50,30,22,3}[i]<<11)|511,tile=tiles[i]+1;
+                parked(1);demo.tick(at);output.flush(at,0,0);
+                assert Files.readString(radarState).equals(arrow+" "+tile+" 1240 "+at+" 1860\n");
+                assert demo.label(HudDemo.CLUSTER).equals("Стоп · "+(i+1)+"/6");
+                at+=2800;
+                parked(1);demo.tick(at);output.flush(at,0,0);
+                assert Files.readString(radarState).equals(arrow+" "+tile+" 70 "+at+" 160\n");
+                at+=700;
+                parked(1);demo.tick(at);output.flush(at,0,0);
+                assert !Files.exists(radarState);
+            }
+            long at=start+4200*tiles.length;
+            demo.tick(at);output.flush(at,0,0);
+            assert !Files.exists(radarState) && motion==null && demo.label(HudDemo.CLUSTER).equals("Запустить");
+
+            at+=350;
+            demo.press(HudDemo.CLUSTER);demo.tick(at);output.flush(at,0,0);
+            assert Files.exists(radarState);
+            demo.stopHud(); // Navigating away from the test UI must not interrupt it.
+            parked(1);demo.tick(at+350);output.flush(at+350,0,0);
+            assert Files.exists(radarState);
+            parked(4);demo.tick(at+700);output.flush(at+700,0,0);
+            assert !Files.exists(radarState) && motion==null && demo.label(HudDemo.CLUSTER).equals("Только в P");
+
+            at+=1050;
+            demo.press(HudDemo.CLUSTER);demo.tick(at);output.flush(at,0,0);
+            assert Files.exists(radarState);
+            motion(1,2);demo.tick(at+350);output.flush(at+350,0,0);
+            assert !Files.exists(radarState) && motion==null && demo.label(HudDemo.CLUSTER).equals("Только в P");
+
+            at+=700;
+            demo.press(HudDemo.CLUSTER);demo.tick(at);output.flush(at,0,0);
+            assert Files.exists(radarState);
+            output.offer(80,240,at+350);
+            parked(1);demo.tick(at+350);output.flush(at+350,0,0);
+            assert Files.readString(radarState).equals("133631 61 1240 "+at+" 1860\n");
+            demo.press(HudDemo.CLUSTER);demo.tick(at+700);output.flush(at+700,0,0);
+            assert motion==null && demo.label(HudDemo.CLUSTER).equals("Запустить");
+            assert Files.readString(radarState).equals("0 81 240 "+(at+700)+" 0\n");
+            assert Bridge.started==old && pictures==before && failure==null:failure;
+        }finally{demo.close();output.close();}
+        System.out.println("PASS six Classic parked scenes, both sides, distance, empty frames, P guard, cancel and live restoration");
+    }
     public static void main(String[] args)throws Exception{
         java.io.File disk=new java.io.File("data").getCanonicalFile();
         Diagnostics diag=new Diagnostics(disk,new String[]{disk.toString()});
@@ -338,8 +437,9 @@ public final class ProjectionTest extends LiveTest {
         if(args.length>0 && args[0].equals("split")){t.split();return;}
         if(args.length>0 && args[0].equals("map")){t.mapRoute();return;}
         if(args.length>0 && args[0].equals("slow")){t.coldStart();return;}
+        if(args.length>0 && args[0].equals("recovery")){t.hudRecovery();return;}
         if(args.length>0){t.dropouts(args[0].equals("r26"));return;}
-        t.guidance();if(!Boolean.getBoolean("hudFault"))t.previews();
+        t.guidance();if(!Boolean.getBoolean("hudFault")){t.previews();t.clusterPreviews();}
         }finally{diag.toggle();}
     }
 }

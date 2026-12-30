@@ -7,7 +7,7 @@ out=ROOT/'build/host'
 out.mkdir(parents=True,exist_ok=True)
 subprocess.run(['cc','-std=c99','-Wall','-Wextra','-Werror',ROOT/'tests/fetch_test.c','-lcurl','-o',out/'fetch_test'],check=True)
 subprocess.run([out/'fetch_test'],check=True)
-units='CameraDB CameraApp DataUpdate MapSha256 SdUpdate Github Store Diagnostics DisplayCheck Settings AlertLimits Detector Gps LiveFeed RoadApproach Trajectory MotionFields Approach Cadence'.split()
+units='CameraDB CameraApp DataUpdate MapSha256 SdUpdate Github Store Diagnostics DisplayCheck Settings AlertLimits Detector Gps LiveFeed RoadApproach Trajectory MotionFields Approach Cadence RadarHistory'.split()
 files=[src/'app/dozor'/(t+'.java') for t in units]+sorted((src/'shared/dozor').glob('*.java'))
 subprocess.run(['javac','-encoding','UTF-8','-d',out,ROOT/'tests/Host.java',*files],check=True)
 import os,hashlib,struct,zlib,tempfile

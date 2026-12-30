@@ -1,7 +1,8 @@
 /* RLE assets at native output size. Index zero in the palette is transparent.
  * Entries 5..160 are exact limits. Icon keys are defined by dozor.HudSign. */
 #include "signs.inc"
-enum { RADAR_TILE=66, TILE_LINE=ARROW_W*4 };
+enum { ARROW_W=156, ARROW_H=82, RADAR_TILE=66, TILE_LINE=ARROW_W*4 };
+typedef struct { unsigned char *p; int stride; } Surface;
 /* Output is already at final resolution. Only the historical desktop
  * calibration fixture asks for RGBA instead of the P2869 byte order. */
 static int radar_tile(Surface dst,unsigned key,int bgra){

@@ -56,7 +56,7 @@ def run(tmp):
             for n in z.namelist():
                 if n.startswith('dozor/') and n.endswith('.class'):
                     assert all(key not in z.read(n) for key in (b'setHUDColour',b'setHUDAutoSkinSwitch',b'setHUDPresets',
-                        b'chooseDatabase',b'database.bin',b'hs-')),n
+                        b'chooseDatabase',b'database.bin')),n
         assert not set(z.namelist()) & {'dozor/TripHistory.class','dozor/ratings.bin','dozor/heat.bin',
                                       'dozor/hm.idx','dozor/ru.idx','dozor/Export.class'}
         assert not any(n.startswith(('vwcn/HudTrace','dozor/HudCheck','vwcn/hud/test-')) for n in z.namelist())
@@ -219,7 +219,7 @@ shift
         path.write_text(s)
     # One list for compilation and execution. A test must not silently become
     # a compile-only dependency (as happened to DriveTest and LiveTest).
-    tests=['dozor.NavigationStart','vwcn.Country','vwcn.CarPlayStatus','dozor.Guidance','dozor.RadarOff','dozor.Drive','dozor.Home','dozor.Plus','dozor.Update','dozor.Stream','vwcn.HudText','dozor.NavSpeech',
+    tests=['dozor.NavigationStart','vwcn.Country','vwcn.CarPlayStatus','vwcn.CarPlayAudio','dozor.Guidance','dozor.RadarOff','dozor.Drive','dozor.Home','dozor.Plus','dozor.Update','dozor.Stream','vwcn.HudText','dozor.NavSpeech',
            'dozor.Voice','dozor.Road','dozor.Pair','dozor.Tracking','dozor.Traffic','dozor.Skin','dozor.Projection','dozor.Live']
     fixtures='Resident Panel Menu Column Scroll'.split()
     sources=[ROOT/'tests'/(name.split('.')[-1]+'Test.java') for name in tests+fixtures]
@@ -242,11 +242,12 @@ shift
     from route_state import compile_test
     with TemporaryDirectory(dir=tmp) as native:
         compile_test(Path(native))
-        subprocess.run(['./check','--denied'],cwd=native,check=True)
+        subprocess.run(['./check','--late-file'],cwd=native,check=True)
         (tmp/'data/native.state').write_bytes((Path(native)/'cluster_cp.state').read_bytes())
     subprocess.run([*java,'dozor.ProjectionTest','map'],cwd=tmp,check=True,timeout=20)
     subprocess.run([*java,'dozor.ProjectionTest','slow'],cwd=tmp,check=True,
                    env=dict(os.environ,MOCK_HUD='slow'),timeout=20)
+    subprocess.run([*java,'dozor.ProjectionTest','recovery'],cwd=tmp,check=True,timeout=20)
     for fault in ('denied','short','postfail'):
         subprocess.run([*java,'-DhudFault=true','dozor.ProjectionTest'],cwd=tmp,check=True,
                        env=dict(os.environ,MOCK_HUD=fault),timeout=20)

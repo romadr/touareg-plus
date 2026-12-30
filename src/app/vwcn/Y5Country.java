@@ -8,11 +8,14 @@ import de.vw.mib.dsi.nav.PosPosition;
 import de.vw.mib.dsi.global.NavLocation;
 import dozor.PositionHealth;
 
-/** Single writer on the existing Y5 worker. Prefer VW. Only feed a
- * confirmed ISO to the same service as before, never set radio parameters. */
+/** Selects the country for the factory WLAN service on the Y5 worker. */
 final class Y5Country {
+    private static final long FALLBACK_DELAY=15000L;
+    private static final String DEFAULT_COUNTRY="RUS";
     private static long last=-1, lastWifi=-1;
     private static String candidate="",gpsCandidate="",navCandidate="",decision="";
+    private static long withoutCountry=-1;
+    private static String confirmedCountry="";
     private static PosPosition previous;
     private static PositionHealth prior=new PositionHealth(),sample=new PositionHealth();
     private static Y5Wifi wifi;
@@ -46,6 +49,17 @@ final class Y5Country {
         if(gps && (allowed==0 || allowed==1)){decision="gps";return direct;}
         decision=gps?"radio_unknown":nav.length()>0 || direct.length()>0?"confirm":"no_country";
         return "";
+    }
+    static String forWifi(long now,int demo,String nav,String direct,String confirmed){
+        if(confirmed.length()>0)confirmedCountry=confirmed;
+        if(demo==1 || nav.length()>0 || direct.length()>0 || confirmed.length()>0){
+            withoutCountry=-1;
+            return confirmed;
+        }
+        if(withoutCountry<0 || now<withoutCountry)withoutCountry=now;
+        if(now-withoutCountry<FALLBACK_DELAY)return "";
+        decision=confirmedCountry.length()>0?"last_country":"fallback_ru";
+        return confirmedCountry.length()>0?confirmedCountry:DEFAULT_COUNTRY;
     }
     static void poll(long now){
         if(last>=0 && now>=last && now-last<WlanCadence.interval(candidate))return;
@@ -92,7 +106,7 @@ final class Y5Country {
         sample.refresh(now);
         if(demo==0 && sample.usable())direct=CountryGrid.lookup(sample.latitude(),sample.longitude());
         boolean fresh=sample.follows(prior);
-        candidate=choose(demo,nav,changed,direct,fresh,WlanCadence.allowed);
+        candidate=forWifi(now,demo,nav,direct,choose(demo,nav,changed,direct,fresh,WlanCadence.allowed));
         previous=p;
         if(candidate.length()>0 && wifi!=null)wifi.offer(candidate,now);
         if(dozor.Diagnostics.active())dozor.Diagnostics.event("TP25 country source="+decision+

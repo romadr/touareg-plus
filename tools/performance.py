@@ -33,7 +33,7 @@ def intervals(path):
                     yield t,kind,n,None
             elif kind=='cpu':
                 yield t,kind,{name:(int(pid),int(seconds)) for name,pid,seconds in
-                    re.findall(r'\b(navStartup|screen|displaymanager|videoencoderservice|j9|cl_render|dio_manager)=(\d+)/(\d+)',text)},None
+                    re.findall(r'\b(navStartup|screen|displaymanager|videoencoderservice|j9|clusterd|cl_render|dio_manager|mapviewer|navigation)=(\d+)/(\d+)',text)},None
             elif kind=='bind':
                 yield t,kind,n,None
         else:
@@ -102,7 +102,8 @@ def report(path):
             counts['launch.timeouts']=max(counts['launch.timeouts'],b.get('timeouts',0))
         else:
             if 'TP25 layers ' in a:
-                current = ('VW' if 'primary=true' in a else 'CP' if 'hold=58 ' in a and b.get('rx')==1 else 'other')
+                cp_layers = re.search(r'\bhold=58(?:,33)?(?:\s|$)', a)
+                current = ('VW' if 'primary=true' in a else 'CP' if cp_layers and b.get('rx')==1 else 'other')
                 current += '.lvds'+str(b.get('lvds',-1))+'.vw'+str(b.get('vwVisible',-1))
                 if current!=phase:
                     phase=current
@@ -111,11 +112,12 @@ def report(path):
             if 'TP25 layout request=' in a or 'TP25 session=' in a:
                 last_cpu.clear()
                 phase=None
-                if b.get('request')==58:
+                if re.search(r'\blayout request=58(?:,33)?(?:\s|$)', a):
                     requests.append(t)
             if 'TP25 layout reply=' in a:
                 if 'match=true' in a:
-                    token=(b.get('wanted'), t-b.get('afterRequestMs',-1))
+                    wanted = re.search(r'\bwanted=(\d+(?:,\d+)*)(?:\s|$)', a)
+                    token=(wanted.group(1) if wanted else None, t-b.get('afterRequestMs',-1))
                     if token not in seen:
                         timing('display.'+str(token[0])+'.ackMs',b.get('afterRequestMs'))
                         seen.add(token)
