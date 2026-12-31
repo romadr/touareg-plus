@@ -118,11 +118,11 @@ public final class ProjectionTest extends LiveTest {
         until(()->layout.length==2 && distance==1800 && logged("guidance type=2 "));
         assert !logged("split turn=") && CameraHud.radarAvailable();
         CameraHud.live(44,405,60,"Камера");
-        until(()->logged("sign=60") && "Камера 405 м".equals(Bridge.street));
+        until(()->logged("sign=60") && "405 м".equals(Bridge.street));
         assert distance==1800 && Bridge.metres==180 && Bridge.descriptor;
         int pushed=Bridge.pushed.size();
         CameraHud.live(44,360,60,"Камера");
-        until(()->"Камера 360 м".equals(Bridge.street));
+        until(()->"360 м".equals(Bridge.street));
         assert Bridge.pushed.size()==pushed;
         assert Log.lines.stream().filter(v->v.contains("split turn=")).count()==1;
         CameraHud.live(0,0,0,null);
@@ -133,14 +133,14 @@ public final class ProjectionTest extends LiveTest {
         until(()->Log.lines.stream().filter(v->v.contains("guidance type=2 ")).count()==3);
         assert distance==1550;
         CameraHud.live(45,235,0,"Камера");
-        until(()->logged("sign=0") && "Камера 235 м".equals(Bridge.street));
+        until(()->logged("sign=0") && "235 м".equals(Bridge.street));
         phone("@cluster_cp\nsession_active:b:false\n");
         until(()->distance==-1 && logged("split turn=0 sign=0"));
-        assert !Bridge.descriptor && "Камера 235 м".equals(Bridge.street);
+        assert !Bridge.descriptor && "235 м".equals(Bridge.street);
         until(()->logged("radar tile=0 "));
         CameraHud.configure(cfg,CameraApp.HUD_SPLIT);
-        CameraHud.live(44,165,80,"Камера");
-        until(()->logged("split turn=0 sign=80") && "Камера 165 м".equals(Bridge.street));
+        CameraHud.live(44,1250,80,"Камера");
+        until(()->logged("split turn=0 sign=80") && "1,3 км".equals(Bridge.street));
         assert !Bridge.descriptor && distance==-1;
         phone(sample(55,1));until(()->distance==550 && Bridge.descriptor);
         CameraHud.live(0,0,0,null);
@@ -153,7 +153,7 @@ public final class ProjectionTest extends LiveTest {
         Thread.sleep(400);
         assert pictures==1 && layout.length==2 && Bridge.ended==0;
         CameraHud.live(50,90,60,"Камера");
-        until(()->logged("split turn=0 sign=60") && "Камера 90 м".equals(Bridge.street));
+        until(()->logged("split turn=0 sign=60") && "90 м".equals(Bridge.street));
         assert pictures==1 && Bridge.started==1 && distance==-1;
         long start=System.nanoTime();
         for(int i=0;i<5;i++){CameraHud.live(0,0,0,null);Thread.sleep(150);}
@@ -162,7 +162,7 @@ public final class ProjectionTest extends LiveTest {
         assert held>=1450 && held<2100:held;
         phone(sample(40,1));until(()->layout.length==2 && distance==400);
         assert logged("stage=cached") && Bridge.started==2;
-        CameraHud.live(55,45,60,"Камера");until(()->"Камера 45 м".equals(Bridge.street));
+        CameraHud.live(55,45,60,"Камера");until(()->"45 м".equals(Bridge.street));
         route=true;
         until(()->layout.length==1 && radarSink==null);
         assert Bridge.ended==1;
@@ -173,10 +173,10 @@ public final class ProjectionTest extends LiveTest {
         Files.deleteIfExists(state);
         HudDemo demo=new HudDemo(new ClusterRadar(radarState.toFile()));
         startPreview(demo,1,System.currentTimeMillis(),-1);
-        assert "Камера 600 м".equals(Bridge.street) && !Bridge.descriptor;
+        assert "600 м".equals(Bridge.street) && !Bridge.descriptor;
         long at=System.currentTimeMillis();
         demo.press(2);parked(1);demo.tick(at);
-        until(()->distance==2700 && logged("sign=60") && "Камера 600 м".equals(Bridge.street));
+        until(()->distance==2700 && logged("sign=60") && "600 м".equals(Bridge.street));
         parked(1);demo.tick(at+4200);
         until(()->Bridge.street.startsWith("Тест ") && distance==2700);
         demo.close();

@@ -40,23 +40,10 @@ final class HudText {
         }
         return label+suffix;
     }
-    // Keep the entire distance in the caption. The native distance is
-    // reserved for navigation even with a single radar sign.
-    static String alert(String label,int metres){
+    static String distance(int metres){
+        if(metres<1000)return metres+" м";
         int tenth=(metres+50)/100;
-        String suffix=metres>=1000?" "+tenth/10+","+(tenth%10)+"км":" "+metres+" м";
-        int room=MAX-suffix.length();
-        if(label.length()>room){
-            int space=label.lastIndexOf(' ');
-            if(space>0 && space+1<label.length() && Character.isDigit(label.charAt(space+1))){
-                String limit=label.substring(space);
-                label=label.substring(0,end(label,room-limit.length()))+limit;
-            }else{
-                label=label.substring(0,end(label,room-1)).trim();
-                if(!label.endsWith("."))label+=".";
-            }
-        }
-        return label+suffix;
+        return tenth/10+","+(tenth%10)+" км";
     }
     static String demo(String label){
         if(label.equals("Без обгона"))label="Не обг.";

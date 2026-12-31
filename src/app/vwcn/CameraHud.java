@@ -146,7 +146,7 @@ public final class CameraHud implements Runnable {
             return speedTitle;
         }
         String alertTitle(){
-            if(alertTitle==null)alertTitle=HudText.alert(caption,metres);
+            if(alertTitle==null)alertTitle=HudText.distance(metres);
             return alertTitle;
         }
     }
@@ -393,9 +393,7 @@ public final class CameraHud implements Runnable {
         boolean km=metres>=1000;
         b.distanceFormat=km?DSIKOMOView.DISTANCEFORMAT_KILOMETER:DSIKOMOView.DISTANCEFORMAT_METER;
         b.distanceUnit=km?"км":"м";b.decimalMark=",";
-        int tenth=(metres+50)/100;
-        String label=km?tenth/10+","+(tenth%10)+" км":metres+" м";
-        a.distanceToManeuver=b.distanceToManeuver=b.distanceToElement=label;
+        a.distanceToManeuver=b.distanceToManeuver=b.distanceToElement=HudText.distance(metres);
         return new RouteInfoElement[]{a,b};
     }
     private void traceDistance(Frame r){

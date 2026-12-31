@@ -43,9 +43,11 @@ public final class HudTextTest {
         expect(turn(1,"Я".repeat(4096),"").caption,"Я".repeat(12));
         expect(HudText.speed("Светофор",120),"Светофор 120");
         expect(HudText.speed("Камера",95),"Камера 95");
-        expect(HudText.alert("Камера",400),"Камера 400 м");
-        expect(HudText.alert("Камера",2100),"Камера 2,1км");
-        expect(HudText.alert("Камера 95",125),"Кам 95 125 м");
+        expect(HudText.distance(400),"400 м");
+        expect(HudText.distance(999),"999 м");
+        expect(HudText.distance(1000),"1,0 км");
+        expect(HudText.distance(1250),"1,3 км");
+        expect(HudText.distance(1999),"2,0 км");
         expect(HudText.speed("Ср. скорость",105),"Ср. скор 105");
         expect(HudText.speed("Нач. участка",110),"Нач. уч. 110");
         expect(HudText.speed("Кон. участка",110),"Кон. уч. 110");
