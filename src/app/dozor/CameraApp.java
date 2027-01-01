@@ -144,7 +144,8 @@ public final class CameraApp {
     }
     synchronized CameraDB.Load radarSession(){return session;}
     private boolean isAlternateMap(){return db.count==0?alternatePreferred:Store.isAlternateMap(db);}
-    public synchronized String mapLabel(){return isAlternateMap()?"Альт.":"Touareg+";}
+    public static String mapLabel(int source){return source==1?"Альт.":"Openspeedcam";}
+    public synchronized String mapLabel(){return mapLabel(isAlternateMap()?1:0);}
     public synchronized String mapStatus(int source){
         if(checkingMap==source)return "Проверка…";
         if(failedMap==source)return "Сбой проверки";

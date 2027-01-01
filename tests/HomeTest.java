@@ -81,18 +81,18 @@ public final class HomeTest extends PlusTest {
         }
         for(int i=0;i<100;i++)page.render();
         rows[0].press();
-        assert labels[5].text.equals("Базы") && values[5].text.equals("Touareg+  >");
+        assert labels[5].text.equals("Базы") && values[5].text.equals("Openspeedcam  >");
         rows[5].press();
-        assert title.text.equals("Базы радара") && labels[1].text.equals("Альт.");
-        assert labels[2].text.equals("Обновить Touareg+") && values[2].text.equals("SD / Интернет");
+        assert title.text.equals("Базы радара") && labels[0].text.equals("Openspeedcam") && labels[1].text.equals("Альт.");
+        assert labels[2].text.equals("Обновить Openspeedcam") && values[2].text.equals("SD / Интернет");
         if(new Store(Resident.HOME).hasAlternateMap()){
             rows[1].press();
-            awaitMap("Альт.");
+            awaitMap(1,"Альт.");
             CameraApp saved=new CameraApp(Resident.HOME,resident);
             assert saved.mapLabel().equals("Альт.");
             saved.close();
             rows[0].press();
-            awaitMap("Touareg+");
+            awaitMap(0,"Openspeedcam");
         }
         back();
         assert labels[6].text.equals("Умная озвучка") && checks[6].visible;
@@ -144,8 +144,7 @@ public final class HomeTest extends PlusTest {
         assert reads==0 && requests==0 && commands==0 && signal==null && vehicle==null;
         System.out.println("PASS four root rows, automatic Car-Net filter, diagnostics, data update, Start/Stop, Radar and HUD back paths, 100 renders without vehicle queries");
     }
-    private void awaitMap(String name)throws Exception{
-        int source=name.equals("Альт.")?1:0;
+    private void awaitMap(int source,String name)throws Exception{
         for(int i=0;i<500 && !resident.app.mapStatus(source).equals("Используется");i++)Thread.sleep(10);
         assert resident.app.mapLabel().equals(name) && resident.app.mapStatus(source).equals("Используется"):
             resident.app.mapStatus(source);

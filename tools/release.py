@@ -178,8 +178,8 @@ def compact_profile(config, height, top, lift=0):
 
 
 
-VERSION='1.0.23'
-NUMBER=10023
+VERSION='1.0.25'
+NUMBER=10025
 INSTALL='TouaregPlus-'+VERSION+'.zip'
 UPGRADE='TouaregPlus-Update-'+VERSION+'.zip'
 UPDATE_PREFIX='TouaregPlusUpdate/'
@@ -253,6 +253,10 @@ def github_roots():
 def assets():
     with ZipFile(INPUT/'runtime-v6.zip') as z:
         data={n:z.read(n) for n in z.namelist() if n=='settings.csv' or n.startswith('pcm-v6/')}
+    seed=data['settings.csv'].split(b',')
+    assert len(seed)==13 and seed[7]==b'1'
+    seed[7]=b'0'  # Approach beeper default for installations without a saved profile.
+    data['settings.csv']=b','.join(seed)
     assert len([n for n in data if n.endswith('.pcm')])==284
     from tones import NOTES, accent
     for name in NOTES:

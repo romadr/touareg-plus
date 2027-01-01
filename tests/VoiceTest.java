@@ -14,14 +14,15 @@ public class VoiceTest extends RoadTest {
     void run()throws Exception {
         Path directory=Files.createDirectory(Path.of("audio-settings"));
         File seed=directory.resolve("settings.csv").toFile();
-        assert Settings.load(seed).voice==1;
+        Settings defaults=Settings.load(seed);
+        assert defaults.voice==1 && defaults.beeper && !defaults.approach;
         assert CameraApp.voiceLabel(1).equals("Светлана") && CameraApp.voiceLabel(2).equals("Дмитрий");
         String legacy="7:0,2,300,1,5,1,65,1,1,1,245,1,0";
         CRC32 crc=new CRC32();crc.update(legacy.getBytes("US-ASCII"));
         Files.writeString(directory.resolve("settings.csv.a"),legacy+":"+crc.getValue());
         CameraApp app=new CameraApp(directory.toFile(),this);
         assert app.settings().voice==2 && !app.settings().accent && app.settings().hud;
-        assert app.settings().groups==AlertLimits.ALL && app.settings().margin==5;
+        assert app.settings().groups==AlertLimits.ALL && app.settings().margin==5 && app.settings().approach;
         for(int retired=8;retired<=13;retired++)app.select(retired);
         assert app.settings().voice==2 && !app.settings().enabled && !app.settings().accent;
         app.select(CameraApp.TOGGLE_THEME);

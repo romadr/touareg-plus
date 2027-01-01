@@ -10,7 +10,7 @@ public final class Settings {
     final int legacyMusic,scheme;
     private static final int MAX_CSV=109;
     public final int voice, distance, margin, volume, groups;
-    public static final String DEFAULT = "0,1,0,1,0,1,65,1,0,1,G"+AlertLimits.ALL+",1,0,0";
+    public static final String DEFAULT = "0,1,0,1,0,1,65,0,0,1,G"+AlertLimits.ALL+",1,0,0";
     public Settings(String csv) {
         StringTokenizer t=new StringTokenizer(csv,",");
         if (t.countTokens()==7) {

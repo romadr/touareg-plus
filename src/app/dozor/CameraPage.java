@@ -148,8 +148,8 @@ public final class CameraPage extends Nom implements PanelView {
         }
         if(section==CLUSTER)return new String[]{"Показ подсказок\t"+app.clusterRadarLabel(),
             "Тест на приборке\t"+owner.demoLabel(HudDemo.CLUSTER)};
-        if(section==MAPS)return new String[]{"Touareg+\t"+app.mapStatus(0),"Альт.\t"+app.mapStatus(1),
-            "Обновить Touareg+\t"+app.updateLabel()};
+        if(section==MAPS)return new String[]{CameraApp.mapLabel(0)+"\t"+app.mapStatus(0),
+            CameraApp.mapLabel(1)+"\t"+app.mapStatus(1),"Обновить "+CameraApp.mapLabel(0)+"\t"+app.updateLabel()};
         Settings s=app.settings();
         String voice=CameraApp.voiceLabel(s.voice);
         if(section==RADAR){

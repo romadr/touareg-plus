@@ -57,6 +57,9 @@ for name,guide in ((INSTALL,'install'),(UPGRADE,'upgrade'),(RECOVERY,'recovery')
             root=PREFIX+'Update/'
             pcm=root+'data/pcm-v6/'
             with ZipFile(INPUT/'runtime-v6.zip') as bank:
+                seed=bank.read('settings.csv').split(b',')
+                packaged=contents[root+'data/settings.csv'].split(b',')
+                assert packaged[7]==b'0' and packaged[:7]==seed[:7] and packaged[8:]==seed[8:]
                 for tone in ('beep','double_beep','alert'):
                     original=bank.read('pcm-v6/bright-'+tone+'.pcm')
                     assert contents[pcm+tone+'.pcm']==original
