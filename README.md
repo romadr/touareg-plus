@@ -19,6 +19,10 @@
 <img width="600" height="460" alt="photo_2027-01-01 16 21 41" src="https://github.com/user-attachments/assets/29d926ad-2619-493e-b5cb-dbb44bca25f0" />
 <img width="600" height="460" alt="photo_2027-01-01 16 49 47" src="https://github.com/user-attachments/assets/3a6f5f0b-2c23-48e8-88f6-ea3307c48db5" />
 
+https://github.com/user-attachments/assets/966cbe21-f50e-45c7-8cbf-87ad03e66cd5
+
+
+
 > [!WARNING]
 > Я проверял работу только на своём Touareg CR с Discover Premium 15″ и цифровой приборкой. У меня **штатная навигация, проекция на лобовое стекло (HUD) и актуальная прошивка магнитолы MH2p_ER_VWG36_P2869 / MU 2869** (https://github.com/jonyking/Touareg-MH2p-Fullscreen-CarPlay#p2869-firmware). На других комплектациях и прошивках работу мода не гарантирую.
 >
