@@ -1,5 +1,7 @@
-Touareg+ 1.0.23 • local P2869 candidate • non-commercial use only
+Touareg+ 1.0.24 • local P2869 candidate • non-commercial use only
 Based on Touarego Community C11 Classic. Includes the C11.3 Waze changes.
+The first-frame display bind follows the approach in Touarego Community C12 by scheibandreas.
+https://www.touareg-freunde.de/forum/thread/30309-geschafft-apple-carplay-im-digitalen-kombiinstrument-des-touareg-cr-mh2p-p2869/?postID=349836
 Renderer derived from fifthBro (CC BY-NC-SA 4.0) and the European C11 port.
 Startup and video ideas from a78c7 v25.3, including per-surface decode, luma sizing and early window readiness.
 CarPlay metadata, album art and playback position use the BAP/DSI integration documented by a78c7 v25.4.4.

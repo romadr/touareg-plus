@@ -68,6 +68,86 @@ int main(void){
     subprocess.run(['cc','-std=c99',src,'-o',folder/'check'],check=True)
     subprocess.run([folder/'check'],check=True)
     print('PASS C11 1920x704 to 1920x639, all 66 crop offsets, unit scale, negative control, QNX window and buffer')
+    first_frame(folder, text)
+
+def first_frame(folder, renderer):
+    marker = '/tmp/tp_map_first_frame'
+    controller=(folder/'controller/clusterd.c').read_text()
+    assert f'read_file("{marker}", rb, sizeof rb) > 0 && tp_ready(rb, child)' in controller
+    assert controller.index(f'unlink("{marker}");') < controller.index('child = fork();')
+    assert 'cl_render_ready' not in renderer and renderer.count(marker) == 1
+    start = renderer.index('static void cl_mark_first_frame(')
+    post = renderer.index('static void cl_post_buf(', start)
+    code = renderer[start:renderer.index('\n}', post)+2].replace(marker, 'marker/first_frame')
+    src = folder/'first_frame.c'
+    src.write_text(r'''
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include "startup.h"
+
+typedef int screen_buffer_t;
+static struct { int post_win, width, height, scr_ctx; } g_dec = {1, 1920, 639, 1};
+static struct { int post_fail; } tp;
+static int g_post_w, g_post_h, g_post_err_cnt, g_last_posted_pidx;
+static int post_rc, flush_rc;
+static screen_buffer_t g_last_posted_buf;
+static uint64_t g_last_post_ms, g_last_real_post_ms;
+static uint64_t now_us(void) { return 1000000; }
+static void tp_success(uint64_t now, int real) { assert(now == 1000 && (real == 0 || real == 1)); }
+static void rdbg_printf(const char *fmt, int rc, int error, int pidx) {
+    assert(fmt && rc == -1 && error == errno && pidx == 0);
+}
+static int screen_post_window(int win, int dst, int n, int *rect, int flags) {
+    assert(win == 1 && dst == 1 && n == 1 && rect[2] == 1920 && flags == 0);
+    return post_rc;
+}
+static int screen_flush_context(int ctx, int flags) {
+    assert(ctx == 1 && flags == 0);
+    return flush_rc;
+}
+''' + code + r'''
+
+int main(void) {
+    const char *path = "marker/first_frame";
+    cl_post_buf(1, 0, 1);
+    assert(access(path, F_OK) == -1 && mkdir("marker", 0700) == 0);
+    cl_post_buf(1, 0, 0);
+    assert(access(path, F_OK) == -1);
+    post_rc = -1;
+    cl_post_buf(1, 0, 1);
+    assert(tp.post_fail == 1 && access(path, F_OK) == -1);
+    post_rc = 0;
+    flush_rc = -1;
+    cl_post_buf(1, 0, 1);
+    assert(access(path, F_OK) == -1);
+    assert(tp_startup(0, 0, 1999) == TP_WAIT);
+    assert(tp_startup(0, 0, 2000) == TP_IDR);
+    assert(tp_startup(0, 1, 7999) == TP_WAIT);
+    assert(tp_startup(0, 1, 8000) == TP_RESTART);
+
+    flush_rc = 0;
+    cl_post_buf(1, 0, 1);
+    char pid[32] = {0};
+    int fd = open(path, O_RDONLY);
+    assert(fd >= 0 && read(fd, pid, sizeof pid - 1) > 0 && close(fd) == 0);
+    assert(!tp_ready(pid, getpid() + 1));
+    assert(tp_startup(tp_ready(pid, getpid()), 1, 8000) == TP_SHOW);
+    assert(unlink(path) == 0);
+    cl_post_buf(1, 0, 1);
+    assert(access(path, F_OK) == -1);
+    return 0;
+}
+''')
+    subprocess.run(['cc','-std=c99','-Wall','-Wextra','-Werror','-I',root/'src/video',
+                    src,'-o',folder/'first_frame'],check=True)
+    subprocess.run([folder/'first_frame'],cwd=folder,check=True)
+    print('PASS first-frame signal after successful post and flush, marker retry, PID and startup deadlines')
 
 def radar():
     with TemporaryDirectory() as work:

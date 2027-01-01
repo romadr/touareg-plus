@@ -1,0 +1,124 @@
+--- a/controller/clusterd.c
++++ b/controller/clusterd.c
+@@ -295,14 +295,8 @@
+     const char *native_map_lease = "/tmp/touarego_native_map";
+     int zoom_n = getenv("CL_ZOOM") ? atoi(getenv("CL_ZOOM")) : 3;
+     time_t started = 0, last_auto = 0; int auto_va = -1; char app[64];
+-    /* v19.3: the map sometimes stayed hidden (stock map on the cluster although the list was [58,33]), after boot
+-     * and after CarPlay reconnects; restarting the renderer fixed it. Cause, from the logs: the renderer creates
+-     * its window only when the first key frame arrives, and the cluster list was set at a fixed 2 s after start.
+-     * Every hidden case had the list set before the window existed (boot: list 34.618 s, key frame 34.313 s;
+-     * reconnect: list 1762.205 s, key frame 1762.257 s); every good case had the key frame ~0.5-1 s earlier.
+-     * displaymanager resolves the ids when the list is set, and re-setting the same list does not pick up a
+-     * window created later. So the list is now set only after the renderer reports its window
+-     * (/tmp/cl_render_ready = its pid); a renderer that never reports within 8 s is restarted. */
++    /* Bind the CarPlay layer once the current renderer has posted its first map
++     * frame. Display Manager can resolve the layer while the window is still empty. */
+     int new_stream = 1, stage = 0, zoomed = 0;
+     unsigned long long launched = 0;
+     waze_guidance_state waze_guidance = {0};
+@@ -348,6 +342,7 @@
+         if (child > 0 && waitpid(child, NULL, WNOHANG) == child) { logm("renderer exited", child); child = 0; }
+         if (activity == STREAM_VIDEO) {
+             if (child <= 0) {
++                unlink("/tmp/tp_map_first_frame");
+                 child = fork();
+                 if (child == 0) { execv(argv[1], argv + 1); _exit(127); }
+                 if (child < 0) { logm("fork failed", child); usleep(500000); continue; }
+@@ -360,7 +355,7 @@
+                 ++starts; tp_launch(child,launched,-1);
+             } else if (stage < 2) {
+                 char rb[32];
+-                int ready = read_file("/tmp/cl_render_ready", rb, sizeof rb) > 0 && tp_ready(rb, child);
++                int ready = read_file("/tmp/tp_map_first_frame", rb, sizeof rb) > 0 && tp_ready(rb, child);
+                 unsigned long long now = ac_now();
+                 unsigned long long dt = now >= launched ? now - launched : 0;
+                 enum startup_action action = tp_startup(ready, stage, dt);
+@@ -370,7 +365,7 @@
+                         display_held = custom_map;
+                         stage = 2; shown_t = time(NULL);
+                         tp_launch(child,launched,(long long)dt);
+-                        logm("renderer window ready, cluster list set (s after start)", (int)(shown_t - started));
++                        logm("first map frame posted, cluster list set (s after start)", (int)(shown_t - started));
+                     }
+                 } else if (action == TP_IDR) {
+                     /* The renderer already requests its own IDR. Do not replace
+@@ -384,7 +379,7 @@
+                 } else if (action == TP_RESTART) {
+                     ++timeouts; tp_launch(child,launched,-2);
+                     kill(child, SIGTERM); usleep(500000); kill(child, SIGKILL);
+-                    waitpid(child, NULL, 0); logm("renderer window not ready after 8 s, restarting", child); child = 0;
++                    waitpid(child, NULL, 0); logm("no map frame ready after 8 s, restarting renderer", child); child = 0;
+                 }
+             } else if (stage == 2 && time(NULL) - shown_t >= 2) {
+                 /* the phone keeps its zoom for the whole connection: zoom in once per connection, not per renderer */
+@@ -399,8 +394,8 @@
+                 int live_google = google_live_metadata(session_state);
+                 if(google_restart_step(&google_recycle,live_google,child,ac_now())) {
+                     logs("R50 Apple/Google: one-shot cluster decoder recycle; route/phone unchanged");
+-                    /* Only our forked renderer is stopped. Existing startup stages
+-                     * request IDR and await this new PID's ready window before rebind. */
++                    /* Only our forked renderer is stopped. Startup requests
++                     * an IDR if needed and waits for the new PID's first map frame. */
+                     kill(child,SIGTERM);
+                     int reaped=0;
+                     for(int retry=0;retry<10;retry++) {
+--- a/classic/cluster.c
++++ b/classic/cluster.c
+@@ -1336,14 +1336,8 @@
+ 
+     g_dec.scr_ready = 1;
+     LOG("screen setup complete (Option B: direct YV12 post to displayable 33)\n");
+-    /* v19.3: tell clusterd the window exists; it sets the cluster display list only after this (a list set
+-     * before the window existed left the stock map showing) */
+-    {
+-        int rfd = open("/tmp/cl_render_ready", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+-        if (rfd >= 0) { char rb[16]; int rl = snprintf(rb, sizeof rb, "%d\n", (int)getpid()); write(rfd, rb, rl); close(rfd); }
+-        tp.ready=now_us()/1000ULL;
+-        g_rdbg = 0;
+-    }
++    tp.ready = now_us() / 1000ULL;
++    g_rdbg = 0;
+ 
+     sigprocmask(SIG_SETMASK, &old_sig_mask, NULL);
+     return 0;
+@@ -1716,6 +1710,18 @@
+ }
+ #endif
+ 
++/* A failed write is retried when another decoded map frame is posted. */
++static void cl_mark_first_frame(void) {
++    static int reported;
++    if (reported) return;
++    int fd = open("/tmp/tp_map_first_frame", O_WRONLY | O_CREAT | O_TRUNC, 0666);
++    if (fd < 0) return;
++    char pid[16];
++    int len = snprintf(pid, sizeof pid, "%d\n", (int)getpid());
++    reported = write(fd, pid, len) == len;
++    close(fd);
++}
++
+ static void cl_post_buf(screen_buffer_t dst, int pidx, int is_real_frame) {
+     if (!dst || !g_dec.post_win) return;
+     int dd[4] = { 0, 0, g_post_w ? g_post_w : g_dec.width, g_post_h ? g_post_h : g_dec.height };
+@@ -1724,7 +1730,7 @@
+         g_post_err_cnt++;
+         rdbg_printf("screen_post_window failed rc=%d errno=%d pidx=%d\n", rc, errno, pidx);
+     }
+-    screen_flush_context(g_dec.scr_ctx, 0);
++    int flush_rc = screen_flush_context(g_dec.scr_ctx, 0);
+     if(rc!=0){++tp.post_fail;return;}
+     g_last_posted_buf  = dst;
+     g_last_posted_pidx = (pidx >= 0) ? pidx : 0;
+@@ -1734,7 +1740,10 @@
+ #ifdef USE_DASH
+     radar.posted=radar.composited;
+ #endif
+-    if (is_real_frame) g_last_real_post_ms = now_ms;
++    if (is_real_frame) {
++        g_last_real_post_ms = now_ms;
++        if (flush_rc == 0) cl_mark_first_frame();
++    }
+ }
+ 
+ 

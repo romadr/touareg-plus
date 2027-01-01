@@ -178,8 +178,8 @@ def compact_profile(config, height, top, lift=0):
 
 
 
-VERSION='1.0.23'
-NUMBER=10023
+VERSION='1.0.24'
+NUMBER=10024
 INSTALL='TouaregPlus-'+VERSION+'.zip'
 UPGRADE='TouaregPlus-Update-'+VERSION+'.zip'
 UPDATE_PREFIX='TouaregPlusUpdate/'
