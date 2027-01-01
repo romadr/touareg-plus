@@ -163,6 +163,11 @@ def rebuild(out):
     fetch=(out/'tp-fetch').read_bytes()
     assert set(elf(fetch)[0])=={'libcurl.so.2','libc.so.3'}
     (OUT/'tp-fetch').write_bytes(fetch)
+    compile(str(VIDEO/'carplay_view'),'carplay_view')
+    run(ld,*common,'carplay_view.o',lib/'libc.so.3',lib/'crtend.o',lib/'crtn.o','-o','tp-carplay-view')
+    carplay_view=(out/'tp-carplay-view').read_bytes()
+    assert set(elf(carplay_view)[0])=={'libc.so.3'}
+    (OUT/'tp-carplay-view').write_bytes(carplay_view)
     extra = ['cluster.o','shim.o','recovery.o','recovery_qnx.o','libscreen.so.1',usr/'libEGL.so.1',
              usr/'libz.so.2','libGLESv2.so.2',lib/'libm.so.2']
     with ZipFile(INPUT/'C11.zip') as z:
@@ -194,8 +199,8 @@ def rebuild(out):
 def audit(folder):
     libs={p.name:elf(p.read_bytes())[2] for p in folder.iterdir() if p.is_file()}
     with ZipFile(INPUT/'C11.zip') as z:
-        for n in (*PROGRAMS,'vhpatch'):
-            data = (OUT/n).read_bytes() if n in PROGRAMS else z.read(BASE+n)
+        for n in (*PROGRAMS,'vhpatch','tp-carplay-view'):
+            data = z.read(BASE+n) if n=='vhpatch' else (OUT/n).read_bytes()
             deps, imp,_=elf(data)
             missing = imp-set.union(*(libs[k] for k in deps))
             print(n,len(imp),'imports',deps,'unresolved',sorted(missing))

@@ -38,7 +38,7 @@ def check_upgrade(root,card,rec,service,service0,persist,state,pc,boot):
     common=(update/'common.sh').read_text()
     assert entry.read_text().count(common)==1
     body=mapped(entry.read_text().replace(common,'@FIXTURE@'))
-    for name in ('Update/vhpatch','Update/common.sh','Next/common.sh','Next/install.sh'):
+    for name in ('Update/vhpatch','Update/tp-carplay-view','Update/common.sh','Next/common.sh','Next/install.sh'):
         (folder/name).write_bytes((first/PREFIX/name).read_bytes())
     body=body.replace('@FIXTURE@',(update/'common.sh').read_text())
     inventory=update/'inventory'

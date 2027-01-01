@@ -102,10 +102,26 @@ if [ -f "$helper" ] && matches "$helper" "$(fingerprint "$KIT/vhpatch")"; then
 fi
 [ ! -e "$helper" ] && [ ! -L "$helper" ] || fail STAGING_CONFLICT
 put "$KIT/vhpatch" "$helper" 755 || fail STAGING_FAILED
-trap 'stop_watch; discard_held; rm -f "$helper"' 0
-view() {
-    LD_PRELOAD= LD_LIBRARY_PATH=/mnt/app/armle/lib:/mnt/app/armle/usr/lib:/mnt/app/eso/lib:/lib:/usr/lib "$helper" "$@"
+merger=
+reference=
+cleanup_view() {
+    rm -f "$helper"
+    [ -z "$merger" ] || rm -f "$merger"
+    [ -z "$reference" ] || rm -f "$reference"
 }
+trap 'stop_watch; discard_held; cleanup_view' 0
+native() {
+    LD_PRELOAD= LD_LIBRARY_PATH=/mnt/app/armle/lib:/mnt/app/armle/usr/lib:/mnt/app/eso/lib:/lib:/usr/lib "$@"
+}
+view() { native "$helper" "$@"; }
+merge_path=${helper%-helper}-merge
+if [ -f "$merge_path" ] && matches "$merge_path" "$(fingerprint "$KIT/tp-carplay-view")"; then
+    rm -f "$merge_path" || fail STAGING_CONFLICT
+fi
+[ ! -e "$merge_path" ] && [ ! -L "$merge_path" ] || fail STAGING_CONFLICT
+merger=$merge_path
+put "$KIT/tp-carplay-view" "$merger" 755 || fail STAGING_FAILED
+check_view() { native "$merger" check "$1"; }
 test_view() {
     "$AWK" -v width="$2" -v height="$3" '
       { sub(/[[:space:]]+$/, "") }
@@ -116,22 +132,37 @@ test_view() {
       END { if (bad || w != 1 || h != 1) exit 1 }
     ' "$1"
 }
-layout=$(view check "$VH" "$KIT/carplay.patch") || fail UNKNOWN_LAYOUT
+layout=$(check_view "$VH") || fail UNKNOWN_LAYOUT
 view_file=$STATE/view
-info_file=$STATE/info
+info_file=$INFO
+[ ! -L "$view_file" ] && [ ! -d "$view_file" ] || fail STAGING_CONFLICT
+if ! test_view "$INFO" 1664 752; then
+    info_file=$STATE/info
+    [ ! -L "$info_file" ] && [ ! -d "$info_file" ] || fail STAGING_CONFLICT
+    sed -e 's/^Layout[.]Carplay[.]Canvas_Dimension[.]width=[0-9][0-9]*[[:space:]]*$/Layout.Carplay.Canvas_Dimension.width=1664/' \
+        -e 's/^Layout[.]Carplay[.]Canvas_Dimension[.]height=[0-9][0-9]*[[:space:]]*$/Layout.Carplay.Canvas_Dimension.height=752/' "$INFO" > "$info_file" || fail VIEW_FAILED
+    test_view "$info_file" 1664 752 || fail UNKNOWN_LAYOUT
+fi
 case "$layout" in
     stock)
-        test_view "$INFO" 1152 592 || fail UNKNOWN_LAYOUT
-        view apply "$VH" "$KIT/carplay.patch" "$STATE/view" || fail VIEW_FAILED
-        sed -e 's/^Layout[.]Carplay[.]Canvas_Dimension[.]width=1152/Layout.Carplay.Canvas_Dimension.width=1664/' \
-            -e 's/^Layout[.]Carplay[.]Canvas_Dimension[.]height=592/Layout.Carplay.Canvas_Dimension.height=752/' "$INFO" > "$STATE/info" || fail VIEW_FAILED;;
+        view apply "$VH" "$KIT/carplay.patch" "$view_file" || fail VIEW_FAILED;;
     patched)
-        test_view "$INFO" 1664 752 || fail UNKNOWN_LAYOUT
-        info_file=$INFO
         view_file=$VH;;
-    *) fail UNKNOWN_LAYOUT;;
+    *)
+        # Produce the known skin1 resource using a verified sibling on P2869.
+        reference_path=$STATE/carplay-reference
+        [ ! -L "$reference_path" ] && [ ! -d "$reference_path" ] &&
+            rm -f "$reference_path" || fail STAGING_CONFLICT
+        reference=$reference_path
+        for skin in skin4 skin2; do
+            donor=${VH%/skin1/viewhandler.zip}/$skin/viewhandler.zip
+            [ -f "$donor" ] && check_view "$donor" >/dev/null &&
+                view apply "$donor" "$KIT/carplay-$skin.patch" "$reference" && break
+        done
+        [ "$(check_view "$reference")" = patched ] || fail UNKNOWN_LAYOUT
+        native "$merger" "$VH" "$reference" "$view_file" || fail UNKNOWN_LAYOUT;;
 esac
-test_view "$info_file" 1664 752 && [ "$(view check "$view_file" "$KIT/carplay.patch")" = patched ] || fail VIEW_FAILED
+test_view "$info_file" 1664 752 && [ "$(check_view "$view_file")" = patched ] || fail VIEW_FAILED
 "$AWK" -f "$KIT/carplay.awk" "$SI" > "$STATE/si" && [ -s "$STATE/si" ] &&
 "$AWK" -f "$KIT/bundles.awk" "$BP" > "$STATE/bp" && [ -s "$STATE/bp" ] || fail UNSUPPORTED_CONFIG
 display verify
@@ -195,13 +226,14 @@ while read key path mode; do
         continue
     fi
     case "$key" in
-        info|view) [ "$layout" = stock ] || rollback VIEW_CHANGED; source="$STATE/$key";;
+        info) [ "$info_file" != "$INFO" ] || rollback VIEW_CHANGED; source=$info_file;;
+        view) [ "$view_file" != "$VH" ] || rollback VIEW_CHANGED; source=$view_file;;
         si|bp) source="$STATE/$key";;
         *) source="$KIT/$key";;
     esac
     put "$source" "$path" "$mode" || rollback "$key"
 done < "$LAST/list"
-[ "$(view check "$VH" "$KIT/carplay.patch")" = patched ] && test_view "$INFO" 1664 752 ||
+[ "$(check_view "$VH")" = patched ] && test_view "$INFO" 1664 752 ||
     rollback VIEW_MISMATCH
 stamp "$HOME_TP/CarPlay.checked" "TP1 Cm_0409 55adae9c 1664x752 8,4" || rollback VIEW_STATUS
 echo "CARPLAY_CHECKED Cm_0409=55adae9c info=1664x752 canvas=1664x752 origin=8,4"

@@ -2,6 +2,7 @@
 from pathlib import Path
 import struct, re, subprocess, sys
 from tempfile import TemporaryDirectory
+from zipfile import ZipFile, ZIP_DEFLATED
 root=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(root/'tools'))
 from geometry import FIELDS
@@ -21,11 +22,28 @@ def main_display():
     text=(card/'update.sh').read_text()
     assert 'info_file=$STATE/info' in text and 'view_file=$STATE/view' in text
     assert 'info_file=$INFO' in text and 'view_file=$VH' in text
-    assert 'test_view "$info_file" 1664 752' in text and 'view check "$view_file"' in text
-    assert 'test_view "$INFO" 1664 752' in text and 'view check "$VH"' in text
-    assert 'width=1152/Layout.Carplay.Canvas_Dimension.width=1664/' in text
-    assert 'height=592/Layout.Carplay.Canvas_Dimension.height=752/' in text
+    assert 'test_view "$info_file" 1664 752' in text and 'check_view "$view_file"' in text
+    assert 'test_view "$INFO" 1664 752' in text and 'check_view "$VH"' in text
+    assert 'native "$merger" "$VH" "$reference" "$view_file"' in text
     print('PASS CarPlay delta, 1664x752, origin (8,4), 16-pixel alignment')
+
+def carplay_view(folder):
+    source=root/'src/video/carplay_view.c'
+    binary=folder/'check'
+    subprocess.run(['cc','-std=c99','-Wall','-Wextra','-Werror',source,'-o',binary],check=True)
+    foreign=folder/'foreign.zip'
+    with ZipFile(foreign,'w',ZIP_DEFLATED) as z:
+        z.writestr('Am.jxe',b'Android Auto')
+        z.writestr('Cm_0409.jxe',b'unknown third-party resource')
+    assert subprocess.check_output([binary,'check',foreign]).strip()==b'unknown'
+    unknown=folder/'unknown.zip'
+    with ZipFile(unknown,'w',ZIP_DEFLATED) as z:
+        z.writestr('Am.jxe',b'missing CarPlay entry')
+    output=folder/'output.zip'
+    assert subprocess.run([binary,'check',unknown],capture_output=True).returncode!=0
+    assert subprocess.run([binary,foreign,foreign,output],capture_output=True).returncode!=0
+    assert not output.exists()
+    print('PASS native ZIP catalogue check, unknown CarPlay and refusal of an unverified donor')
 def cluster(folder):
     from video import sources
     sources(folder)
@@ -78,6 +96,7 @@ def radar():
 
 if __name__=='__main__':
     main_display()
+    with TemporaryDirectory() as folder:carplay_view(Path(folder))
     radar()
     if '--release' in sys.argv:
         with TemporaryDirectory() as folder:cluster(Path(folder))

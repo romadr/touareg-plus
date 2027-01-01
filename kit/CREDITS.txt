@@ -1,4 +1,4 @@
-Touareg+ 1.0.25 • local P2869 candidate • non-commercial use only
+Touareg+ 1.0.26 • local P2869 candidate • non-commercial use only
 Based on Touarego Community C11 Classic. Includes the C11.3 Waze changes.
 Renderer derived from fifthBro (CC BY-NC-SA 4.0) and the European C11 port.
 Startup and video ideas from a78c7 v25.3, including per-surface decode, luma sizing and early window readiness.

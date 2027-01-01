@@ -27,9 +27,22 @@ def fixture(root,upgrade_only=False):
     # Keep the original file inventory check. Use a host fixture in place of
     # the ARM ZIP helper. test_display.py checks the real byte changes separately.
     write(update/'vhpatch','''#!/bin/sh
+case "$1:$(cat "$2"):${3##*/}" in
+ apply:original:carplay.patch|apply:reference:carplay-skin4.patch) echo patched > "$4";;
+ *) exit 2;;
+esac
+''')
+    write(update/'tp-carplay-view','''#!/bin/sh
 if [ "$1" = check ]; then
- case "$(cat "$2")" in original) echo stock;; patched) echo patched;; *) echo unknown;; esac
-elif [ "$1" = apply ]; then echo patched > "$4";else exit 2;fi
+    case "$(cat "$2")" in
+        original) echo stock;;
+        patched) echo patched;;
+        foreign|reference) echo unknown;;
+        *) exit 2;;
+    esac
+else
+    [ "$(cat "$1")" = foreign ] && [ "$(cat "$2")" = patched ] && echo patched > "$3"
+fi
 ''')
     for folder in (update,post,rec/'Recovery'):
         p=folder/'common.sh'
@@ -360,6 +373,25 @@ else:
     (rec/'TouaregPlus-restored').unlink()
     run(rec,'RESTORED shared=1')
     assert service.read_bytes()==wrapper and persist.read_bytes()==shared and service0.is_file()
+    skin_zip=(root/info).with_name('viewhandler.zip')
+    for width,height in ((1673,760),(1600,741)):
+        legacy_info=(stock[info]
+            .replace('Carplay.Canvas_Dimension.width=1152',f'Carplay.Canvas_Dimension.width={width}')
+            .replace('Carplay.Canvas_Dimension.height=592',f'Carplay.Canvas_Dimension.height={height}')
+            .replace('AndroidAuto.Canvas_Dimension.width=1104','AndroidAuto.Canvas_Dimension.width=1673'))
+        write(skin_zip,'foreign')
+        write(skin_zip.parent.parent/'skin4'/skin_zip.name,'reference')
+        write(root/info,legacy_info)
+        run(update,'WAITING_FOR_POST')
+        run(post,'INSTALLED')
+        assert skin_zip.read_text()=='patched\n'
+        expected=(legacy_info
+            .replace(f'Carplay.Canvas_Dimension.width={width}','Carplay.Canvas_Dimension.width=1664')
+            .replace(f'Carplay.Canvas_Dimension.height={height}','Carplay.Canvas_Dimension.height=752'))
+        assert (root/info).read_text()==expected
+        (rec/'TouaregPlus-restored').unlink()
+        run(rec,'RESTORED shared=1')
+        assert skin_zip.read_text()=='foreign' and (root/info).read_text()==legacy_info
     print('PASS fresh, failure, original P2869 pair, update, one recovery and reinstall')
 
 if __name__=='__main__':

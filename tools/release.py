@@ -178,8 +178,8 @@ def compact_profile(config, height, top, lift=0):
 
 
 
-VERSION='1.0.25'
-NUMBER=10025
+VERSION='1.0.26'
+NUMBER=10026
 INSTALL='TouaregPlus-'+VERSION+'.zip'
 UPGRADE='TouaregPlus-Update-'+VERSION+'.zip'
 UPDATE_PREFIX='TouaregPlusUpdate/'
@@ -364,7 +364,9 @@ def package(folder,number=NUMBER):
     parts.update(shared)
     parts.update(select('modkit','package','prepare','carplay','verify','apply','same'))
     parts['persist.sh']=script('persist.sh',number)
-    parts['carplay.patch']=(CARD/'carplay.patch').read_bytes()
+    for name in ('carplay.patch','carplay-skin4.patch','carplay-skin2.patch'):
+        parts[name]=(CARD/name).read_bytes()
+    parts['tp-carplay-view']=(OUT/'tp-carplay-view').read_bytes()
     parts[JAR.name]=jar.read_bytes()
     parts['cl.conf']=compact_profile((INPUT/'va18.bin').read_text(),704,0).encode()
     assert b'tall=704' in parts['cl.conf'] and b'top_anchor=1' in parts['cl.conf']
